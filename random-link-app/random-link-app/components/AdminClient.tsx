@@ -13,6 +13,7 @@ import {
 } from "@/lib/client-db";
 
 import { downloadThumbnail } from "@/lib/download-thumbnail";
+import { useDownloadToast } from "@/components/DownloadToastProvider";
 import { getDisplayImageUrl } from "@/lib/display-image-url";
 import { getWritableDownloadFolder } from "@/lib/download-folder";
 import {
@@ -38,6 +39,8 @@ export default function AdminClient({
   sort,
   status,
 }: Props) {
+  const { showToast } = useDownloadToast();
+
   const [genres, setGenres] = useState<string[]>([]);
   const [allLinks, setAllLinks] = useState<
     Awaited<ReturnType<typeof getClientLinks>>
@@ -576,15 +579,37 @@ if (stopped) {
 }
 
 setBulkDownloadFailures(failedLinks);
+if (stopped) {
+  showToast("info", "画像保存を中断しました");
+} else if (failed > 0) {
+  showToast(
+    "error",
+    `画像保存：${requested}件成功・${failed}件失敗`
+  );
+} else if (folderSaved === requested) {
+  showToast(
+    "success",
+    `画像を${folderSaved}件保存しました`
+  );
+} else {
+  showToast(
+    "info",
+    `${requested}件のダウンロードを開始しました`
+  );
+}
+} catch (error) {
+  setBulkDownloadSummary(
+    "画像保存処理を中断しました：" +
+    (error instanceof Error
+      ? error.message
+      : "不明なエラー")
+  );
 
-  } catch (error) {
-    setBulkDownloadSummary(
-      "画像保存処理を中断しました：" +
-      (error instanceof Error
-        ? error.message
-        : "不明なエラー")
-    );
-  } finally {
+  showToast(
+    "error",
+    "画像保存処理でエラーが発生しました"
+  );
+} finally {
     bulkDownloadRunning.current = false;
     setBulkDownloading(false);
   }

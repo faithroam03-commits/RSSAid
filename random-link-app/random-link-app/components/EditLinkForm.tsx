@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { LinkRecord } from "@/lib/types";
 import {
@@ -11,6 +11,7 @@ import {
 
 import { getDisplayImageUrl } from "@/lib/display-image-url";
 import { downloadThumbnail } from "@/lib/download-thumbnail";
+import { useDownloadToast } from "@/components/DownloadToastProvider";
 
 export default function EditLinkForm({
   item,
@@ -27,6 +28,7 @@ export default function EditLinkForm({
 }) {
 
   const router = useRouter();
+  const { showToast } = useDownloadToast();
   const [url, setUrl] = useState(item.url);
   const [title, setTitle] = useState(item.title);
   const [thumbnailUrl, setThumbnailUrl] = useState(item.thumbnail_url || "");
@@ -47,6 +49,7 @@ const [showInGenre, setShowInGenre] = useState(
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const downloadRunningRef = useRef(false);
 
 async function uploadThumbnail(
   e: React.ChangeEvent<HTMLInputElement>
@@ -462,21 +465,43 @@ router.push(getReturnPath());
         type="button"
         aria-label="サムネイルをダウンロード"
         title="画像を保存"
-        onClick={async () => {
-const candidateNumber =
-  candidates.findIndex((src) => src === thumbnailUrl) + 1;
+onClick={async () => {
+  if (downloadRunningRef.current) {
+    return;
+  }
 
-const result = await downloadThumbnail(
-  getDisplayImageUrl(thumbnailUrl),
-  title || "thumbnail",
-  item.id,
-  candidateNumber
-);
+  downloadRunningRef.current = true;
+  showToast("loading", "画像を保存中…");
 
-          if (!result.ok) {
-            alert(result.error);
-          }
-        }}
+  try {
+    const candidateNumber =
+      candidates.findIndex((src) => src === thumbnailUrl) + 1;
+
+    const result = await downloadThumbnail(
+      getDisplayImageUrl(thumbnailUrl),
+      title || "thumbnail",
+      item.id,
+      candidateNumber
+    );
+
+    if (!result.ok) {
+      console.error("画像保存失敗:", result.error);
+      showToast("error", "画像を保存できませんでした");
+      return;
+    }
+
+    if (result.saveMethod === "folder") {
+      showToast("success", "画像を保存しました");
+    } else {
+      showToast("info", "ダウンロードを開始しました");
+    }
+  } catch (error) {
+    console.error("画像保存中のエラー:", error);
+    showToast("error", "画像を保存できませんでした");
+  } finally {
+    downloadRunningRef.current = false;
+  }
+}}
         style={{
           position: "absolute",
           right: 8,

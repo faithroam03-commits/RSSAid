@@ -10,6 +10,7 @@ import {
 
 import { getDisplayImageUrl } from "@/lib/display-image-url";
 import { downloadThumbnail } from "@/lib/download-thumbnail";
+import { useDownloadToast } from "@/components/DownloadToastProvider";
 
 export default function RegisterForm({
   genres,
@@ -20,6 +21,7 @@ export default function RegisterForm({
   initialUrl?: string;
   initialTitle?: string;
 }) {
+  const { showToast } = useDownloadToast();
   const [url, setUrl] = useState(initialUrl);
   const [busy, setBusy] = useState(false);
   const [genre, setGenre] = useState("New");
@@ -40,6 +42,7 @@ export default function RegisterForm({
   url: string;
   id: string;
   } | null>(null);
+const downloadRunningRef = useRef(false);
  const router = useRouter();
  const autoFetchStarted = useRef(false);
 const [imageFit, setImageFit] = useState<"cover" | "contain">("contain");
@@ -478,28 +481,50 @@ router.push(`/?genre=${encodeURIComponent(finalGenre)}`);
         type="button"
         aria-label="サムネイルをダウンロード"
         title="画像を保存"
-        onClick={async () => {
-const candidateNumber =
-  candidates.findIndex((src) => src === thumbnailUrl) + 1;
+onClick={async () => {
+  if (downloadRunningRef.current) {
+    return;
+  }
 
-if (preDownloadRef.current?.url !== url) {
-  preDownloadRef.current = {
-    url,
-    id: crypto.randomUUID().slice(0, 8),
-  };
-}
+  downloadRunningRef.current = true;
+  showToast("loading", "画像を保存中…");
 
-const result = await downloadThumbnail(
-  getDisplayImageUrl(thumbnailUrl),
-  title || "thumbnail",
-  preDownloadRef.current.id,
-  candidateNumber
-);
+  try {
+    const candidateNumber =
+      candidates.findIndex((src) => src === thumbnailUrl) + 1;
 
-          if (!result.ok) {
-            alert(result.error);
-          }
-        }}
+    if (preDownloadRef.current?.url !== url) {
+      preDownloadRef.current = {
+        url,
+        id: crypto.randomUUID().slice(0, 8),
+      };
+    }
+
+    const result = await downloadThumbnail(
+      getDisplayImageUrl(thumbnailUrl),
+      title || "thumbnail",
+      preDownloadRef.current.id,
+      candidateNumber
+    );
+
+    if (!result.ok) {
+      console.error("画像保存失敗:", result.error);
+      showToast("error", "画像を保存できませんでした");
+      return;
+    }
+
+    if (result.saveMethod === "folder") {
+      showToast("success", "画像を保存しました");
+    } else {
+      showToast("info", "ダウンロードを開始しました");
+    }
+  } catch (error) {
+    console.error("画像保存中のエラー:", error);
+    showToast("error", "画像を保存できませんでした");
+  } finally {
+    downloadRunningRef.current = false;
+  }
+}}
         style={{
           position: "absolute",
           right: 8,

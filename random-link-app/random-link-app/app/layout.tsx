@@ -2,6 +2,7 @@ import "./globals.css";
 import Menu from "@/components/Menu";
 import type { ReactNode } from "react";
 import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
+import DownloadToastProvider from "@/components/DownloadToastProvider";
 
 export const metadata = {
   title: "Random Link",
@@ -13,11 +14,13 @@ export default function RootLayout({
 }: {
   children: ReactNode;
 }) {
-  return (
-    <html lang="ja">
-<body>
-  <ServiceWorkerRegister />
-  <header className="header">
+return (
+  <html lang="ja">
+    <body>
+      <DownloadToastProvider>
+        <ServiceWorkerRegister />
+
+        <header className="header">
           <Menu />
 
           <div className="brand" aria-label="Random Link">
@@ -26,7 +29,8 @@ export default function RootLayout({
         </header>
 
         <main className="container">{children}</main>
-      </body>
-    </html>
-  );
+      </DownloadToastProvider>
+    </body>
+  </html>
+);
 }

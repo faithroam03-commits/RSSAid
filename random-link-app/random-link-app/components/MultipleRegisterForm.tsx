@@ -4,6 +4,7 @@
 import { useState, useRef } from "react";
 import { insertClientLink } from "@/lib/client-db";
 import { downloadThumbnail } from "@/lib/download-thumbnail";
+import { useDownloadToast } from "@/components/DownloadToastProvider";
 import { getDisplayImageUrl } from "@/lib/display-image-url";
 
 type Props = {
@@ -282,9 +283,13 @@ const [availableGenres, setAvailableGenres] = useState(genres);
   const [saveTotal, setSaveTotal] = useState(0);
   const [isCheckingSafety, setIsCheckingSafety] = useState(false);
   const [showExcludeConfirm, setShowExcludeConfirm] = useState(false);
-  const preDownloadIdsRef = useRef<
+const preDownloadIdsRef = useRef<
   Map<number, { url: string; id: string }>
-  >(new Map());
+>(new Map());
+
+const downloadRunningNumbersRef =
+  useRef<Set<number>>(new Set());
+const { showToast } = useDownloadToast();
 
     async function handleThumbnailFile(
     number: number,
@@ -1169,38 +1174,73 @@ setItems((prev) =>
             type="button"
             aria-label={`No.${item.number}のサムネイルをダウンロード`}
             title="画像を保存"
-            onClick={async () => {
-const candidateNumber =
-  item.candidates.findIndex(
-    (candidate) => candidate === item.thumbnailUrl
-  ) + 1;
+onClick={async () => {
+  if (downloadRunningNumbersRef.current.has(item.number)) {
+    return;
+  }
 
-let preDownload =
-  preDownloadIdsRef.current.get(item.number);
+  downloadRunningNumbersRef.current.add(item.number);
 
-if (!preDownload || preDownload.url !== item.value) {
-  preDownload = {
-    url: item.value,
-    id: crypto.randomUUID().slice(0, 8),
-  };
+  showToast("loading", `No.${item.number}の画像を保存中…`);
 
-  preDownloadIdsRef.current.set(
-    item.number,
-    preDownload
-  );
-}
+  try {
+    const candidateNumber =
+      item.candidates.findIndex(
+        (candidate) => candidate === item.thumbnailUrl
+      ) + 1;
 
-const result = await downloadThumbnail(
-  getDisplayImageUrl(item.thumbnailUrl),
-  item.title || "thumbnail",
-  preDownload.id,
-  candidateNumber
-);
+    let preDownload =
+      preDownloadIdsRef.current.get(item.number);
 
-              if (!result.ok) {
-                alert(result.error);
-              }
-            }}
+    if (!preDownload || preDownload.url !== item.value) {
+      preDownload = {
+        url: item.value,
+        id: crypto.randomUUID().slice(0, 8),
+      };
+
+      preDownloadIdsRef.current.set(
+        item.number,
+        preDownload
+      );
+    }
+
+    const result = await downloadThumbnail(
+      getDisplayImageUrl(item.thumbnailUrl),
+      item.title || "thumbnail",
+      preDownload.id,
+      candidateNumber
+    );
+
+    if (!result.ok) {
+      console.error("画像保存失敗:", result.error);
+      showToast(
+        "error",
+        `No.${item.number}の画像を保存できませんでした`
+      );
+      return;
+    }
+
+    if (result.saveMethod === "folder") {
+      showToast(
+        "success",
+        `No.${item.number}の画像を保存しました`
+      );
+    } else {
+      showToast(
+        "info",
+        `No.${item.number}のダウンロードを開始しました`
+      );
+    }
+  } catch (error) {
+    console.error("画像保存中のエラー:", error);
+    showToast(
+      "error",
+      `No.${item.number}の画像を保存できませんでした`
+    );
+  } finally {
+    downloadRunningNumbersRef.current.delete(item.number);
+  }
+}}
             style={{
               position: "absolute",
               right: 8,
