@@ -267,6 +267,7 @@ export default function MultipleRegisterForm({
   genres,
 }: Props) {
 const [urlText, setUrlText] = useState("");
+const [repeatCount, setRepeatCount] = useState("1");
 const [genre, setGenre] = useState("New");
 const [availableGenres, setAvailableGenres] = useState(genres);
   const [showGenreAdd, setShowGenreAdd] = useState(false);
@@ -398,6 +399,7 @@ const { showToast } = useDownloadToast();
       return;
     }
 
+    const metadataCache = new Map<string, UrlItem>();
     const targets = targetItems.filter(
       (item) =>
         item.valid &&
@@ -422,7 +424,23 @@ const { showToast } = useDownloadToast();
           )
         );
 
-        const result = await fetchItemMetadata(target);
+        const cached = metadataCache.get(target.value);
+
+        const result = cached
+          ? {
+              ...target,
+              value: cached.value,
+              title: cached.title,
+              thumbnailUrl: cached.thumbnailUrl,
+              candidates: [...cached.candidates],
+              status: cached.status,
+              notice: cached.notice,
+            }
+          : await fetchItemMetadata(target);
+
+        if (!cached && result.status === "ready") {
+          metadataCache.set(target.value, result);
+        }
 
         setItems((prev) =>
           prev.map((item) =>
@@ -475,7 +493,30 @@ const { showToast } = useDownloadToast();
       return;
     }
 
-const nextItems: UrlItem[] = lines.map(
+    const count = Number(repeatCount);
+
+    if (!Number.isInteger(count) || count < 1 || count > MAX_URLS) {
+      setError(`繰り返し回数は1〜${MAX_URLS}回で指定してください。`);
+      setItems([]);
+      setHasLoaded(false);
+      return;
+    }
+
+    if (lines.length * count > MAX_URLS) {
+      setError(
+        `URLの合計が${MAX_URLS}件を超えます。` +
+        `（${lines.length}件 × ${count}回）`
+      );
+      setItems([]);
+      setHasLoaded(false);
+      return;
+    }
+
+    const expandedLines = lines.flatMap((value) =>
+      Array.from({ length: count }, () => value)
+    );
+
+const nextItems: UrlItem[] = expandedLines.map(
   (value, index) => ({
     number: index + 1,
     value,
@@ -739,6 +780,33 @@ await insertClientLink({
             "https://example.com/3"
           }
         />
+      </label>
+
+      <label
+        style={{
+          display: "flex",
+          justifyContent: "flex-end",
+          alignItems: "center",
+          gap: "8px",
+          marginTop: "8px",
+          marginBottom: "12px",
+        }}
+      >
+        繰り返し登録
+        <input
+          type="number"
+          min="1"
+          max="100"
+          step="1"
+          value={repeatCount}
+          onChange={(e) => setRepeatCount(e.target.value)}
+          style={{
+            width: "68px",
+            textAlign: "center",
+          }}
+          disabled={isFetching || isSaving || isCheckingSafety}
+        />
+        回
       </label>
 
 <button
