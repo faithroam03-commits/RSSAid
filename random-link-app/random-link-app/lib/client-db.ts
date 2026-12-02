@@ -1,6 +1,7 @@
 "use client";
 
 import { openDB, type DBSchema } from "idb";
+import type { TextCardStyle } from "@/lib/types";
 
 interface RandomLinkDB extends DBSchema {
   links: {
@@ -11,6 +12,9 @@ interface RandomLinkDB extends DBSchema {
       title: string;
 thumbnail_url: string | null;
 image_fit: "cover" | "contain";
+text_content?: string | null;
+display_mode?: "image" | "text";
+text_style?: TextCardStyle | null;
 media_id?: number | null;
 genre: string;
 enabled: number;
@@ -180,7 +184,10 @@ export type ClientLinkInput = {
   url: string;
   title: string;
   thumbnailUrl?: string | null;
-  imageFit?: "cover" | "contain";
+imageFit?: "cover" | "contain";
+textContent?: string | null;
+displayMode?: "image" | "text";
+textStyle?: TextCardStyle | null;
   mediaId?: number | null;
   genre?: string;
   showInAll?: number;
@@ -211,6 +218,9 @@ const id = Math.max(
     title: input.title,
     thumbnail_url: input.thumbnailUrl ?? null,
     image_fit: input.imageFit ?? "contain",
+    text_content: input.textContent ?? null,
+    display_mode: input.displayMode ?? "image",
+    text_style: input.textStyle ?? null,
     media_id: input.mediaId ?? null,
     genre: finalGenre,
     enabled: showInAll || showInGenre ? 1 : 0,
@@ -327,7 +337,10 @@ export type ClientLinkUpdate = {
   url?: string;
   title?: string;
   thumbnailUrl?: string | null;
-  imageFit?: "cover" | "contain";
+imageFit?: "cover" | "contain";
+textContent?: string | null;
+displayMode?: "image" | "text";
+textStyle?: TextCardStyle | null;
   genre?: string;
   enabled?: number;
   showInAll?: number;
@@ -356,6 +369,18 @@ export async function updateClientLink(
         ? input.thumbnailUrl
         : current.thumbnail_url,
     image_fit: input.imageFit ?? current.image_fit,
+    text_content:
+      input.textContent !== undefined
+        ? input.textContent
+        : current.text_content ?? null,
+    display_mode:
+      input.displayMode ??
+      current.display_mode ??
+      "image",
+    text_style:
+      input.textStyle !== undefined
+        ? input.textStyle
+        : current.text_style ?? null,
     genre: input.genre ?? current.genre,
     enabled: input.enabled ?? current.enabled,
     show_in_all:
@@ -602,6 +627,9 @@ export type ClientSharedGenreData = {
     title: string;
     thumbnail_url: string | null;
     image_fit: "cover" | "contain";
+    text_content?: string | null;
+    display_mode?: "image" | "text";
+    text_style?: TextCardStyle | null;
     media_id?: number | null;
     show_in_all?: number;
     show_in_genre?: number;
@@ -702,6 +730,9 @@ const links = (
       title: link.title,
       thumbnail_url: link.thumbnail_url,
       image_fit: link.image_fit,
+      text_content: link.text_content ?? null,
+      display_mode: link.display_mode ?? "image",
+      text_style: link.text_style ?? null,
       media_id: link.media_id ?? null,
       show_in_all:
         link.show_in_all ?? link.enabled,
@@ -956,6 +987,15 @@ for (const [index, link] of selectedLinks.entries()) {
           link.image_fit === "contain"
             ? "contain"
             : "cover",
+        text_content:
+          typeof link.text_content === "string"
+            ? link.text_content
+            : null,
+        display_mode:
+          link.display_mode === "text"
+            ? "text"
+            : "image",
+        text_style: normalizeBackupTextStyle(link.text_style),
         media_id:
           data.version === 2 && link.media_id != null
             ? mediaIdMap.get(link.media_id) ?? null
@@ -992,12 +1032,16 @@ updated_at: now,
 export type ClientBackupData = {
   version: 1 | 2;
   exportedAt?: string;
+  textCardSettings?: TextCardStyle;
   links: Array<{
     id: number;
     url: string;
     title: string;
     thumbnail_url: string | null;
     image_fit: "cover" | "contain";
+    text_content?: string | null;
+    display_mode?: "image" | "text";
+    text_style?: TextCardStyle | null;
     media_id?: number | null;
     genre: string;
     enabled: number;
@@ -1020,6 +1064,67 @@ export type ClientBackupData = {
   }>;
 };
 
+function normalizeBackupTextStyle(
+  value: unknown
+): TextCardStyle | null {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value)
+  ) {
+    return null;
+  }
+
+  const source = value as Record<string, unknown>;
+  const result: TextCardStyle = {};
+
+  const backgroundColors = [
+    "#eeeeee",
+    "#ffffff",
+    "#253750",
+    "#202124",
+    "#f1e4c9",
+    "#214f45",
+  ];
+
+  const textColors = [
+    "#888888",
+    "#222222",
+    "#ffffff",
+    "#ffd700",
+  ];
+
+  if (
+    typeof source.backgroundColor === "string" &&
+    backgroundColors.includes(source.backgroundColor)
+  ) {
+    result.backgroundColor = source.backgroundColor;
+  }
+
+  if (
+    typeof source.color === "string" &&
+    textColors.includes(source.color)
+  ) {
+    result.color = source.color;
+  }
+
+  if (
+    source.fontFamily === "sans-serif" ||
+    source.fontFamily === "serif" ||
+    source.fontFamily === "monospace"
+  ) {
+    result.fontFamily = source.fontFamily;
+  }
+
+  if (
+    source.textAlign === "center" ||
+    source.textAlign === "left"
+  ) {
+    result.textAlign = source.textAlign;
+  }
+
+  return result;
+}
 export async function importClientBackup(data: ClientBackupData) {
   if (
     !data ||
@@ -1211,6 +1316,15 @@ if (
           link.image_fit === "contain"
             ? "contain"
             : "cover",
+        text_content:
+          typeof link.text_content === "string"
+            ? link.text_content
+            : null,
+        display_mode:
+          link.display_mode === "text"
+            ? "text"
+            : "image",
+text_style: normalizeBackupTextStyle(link.text_style),
         media_id: mediaId,
         genre,
         enabled:

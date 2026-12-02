@@ -9,6 +9,7 @@ import { getDisplayImageUrl } from "@/lib/display-image-url";
 import type { LinkRecord } from "@/lib/types";
 import { useRouter } from "next/navigation";
 import { openInBrowser } from "@/lib/open-browser";
+import TextThumbnail from "@/components/TextThumbnail";
 
 const GENRE_STORAGE_KEY = "randomLinkSlideshowGenre";
 const SPEED_STORAGE_KEY = "randomLinkSlideshowSpeed";
@@ -56,6 +57,10 @@ function openCurrentItem() {
   const [history, setHistory] = useState<LinkRecord[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [failedThumbnail, setFailedThumbnail] = useState<{
+  id: number;
+  url: string;
+} | null>(null);
   
   useEffect(() => {
     let cancelled = false;
@@ -356,7 +361,12 @@ useEffect(() => {
           background: "#050505",
         }}
       >
-{currentItem?.thumbnail_url ? (
+{currentItem?.display_mode !== "text" &&
+  currentItem?.thumbnail_url &&
+  !(
+    failedThumbnail?.id === currentItem.id &&
+    failedThumbnail.url === currentItem.thumbnail_url
+  ) ? (
   <button
     type="button"
     onClick={openCurrentItem}
@@ -376,6 +386,14 @@ useEffect(() => {
       )}
       alt={currentItem.title}
       referrerPolicy="no-referrer"
+onError={() => {
+  if (!currentItem?.thumbnail_url) return;
+
+  setFailedThumbnail({
+    id: currentItem.id,
+    url: currentItem.thumbnail_url,
+  });
+}}
       style={{
         display: "block",
         width: "100%",
@@ -384,13 +402,37 @@ useEffect(() => {
       }}
     />
   </button>
+) : currentItem ? (
+  <button
+    type="button"
+    onClick={openCurrentItem}
+    aria-label={`${currentItem.title}を開く`}
+    style={{
+      display: "flex",
+      width: "100%",
+      height: "100%",
+      alignItems: "center",
+      justifyContent: "center",
+      padding: 0,
+      border: "none",
+      background: "transparent",
+      color: "#fff",
+      fontSize: "clamp(18px, 4vw, 32px)",
+      fontWeight: 700,
+      cursor: "pointer",
+    }}
+  >
+<TextThumbnail
+  title={currentItem.title}
+  textContent={currentItem.text_content}
+  textStyle={currentItem.text_style}
+/>
+  </button>
 ) : (
-          <p style={{ color: "#aaa" }}>
-            {currentItem
-              ? "NO IMAGE"
-              : "表示できるカードがありません。"}
-          </p>
-        )}
+  <p style={{ color: "#aaa" }}>
+    表示できるカードがありません。
+  </p>
+)}
       </div>
 <div
   className="slideshowControls"

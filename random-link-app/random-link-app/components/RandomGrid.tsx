@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { LinkRecord } from "@/lib/types";
 import { openInBrowser } from "@/lib/open-browser";
+import TextThumbnail from "@/components/TextThumbnail";
 type GridSize = 1 | 4 | 9 | "Masonry";
 
 export default function RandomGrid({
@@ -16,6 +17,8 @@ export default function RandomGrid({
   const router = useRouter();
   const [gridSize, setGridSize] = useState<GridSize>(1);
   const [editMode, setEditMode] = useState(false);
+  const [failedThumbnailUrls, setFailedThumbnailUrls] =
+  useState<Record<number, string>>({});
   useEffect(() => {
   const saved = sessionStorage.getItem("randomLinkHomeEditMode");
 
@@ -128,19 +131,33 @@ onClick={(e) => {
 >
 
 <div className="gridThumbFrame">
-  {item.thumbnail_url ? (
-<img
-  className="gridThumb"
-  src={item.thumbnail_url}
-  alt=""
-  style={{
-    objectFit: item.image_fit === "contain" ? "contain" : "cover",
-  }}
-/>
+  {item.display_mode !== "text" &&
+  item.thumbnail_url &&
+  failedThumbnailUrls[item.id] !== item.thumbnail_url ? (
+    <img
+      className="gridThumb"
+      src={item.thumbnail_url}
+      alt=""
+      style={{
+        objectFit: item.image_fit === "contain" ? "contain" : "cover",
+      }}
+      onError={() => {
+        setFailedThumbnailUrls((prev) => ({
+          ...prev,
+          [item.id]: item.thumbnail_url ?? "",
+        }));
+      }}
+    />
   ) : (
-    <div className="gridNoThumb">NO IMAGE</div>
+<TextThumbnail
+  title={item.title}
+  textContent={item.text_content}
+  textStyle={item.text_style}
+  className="gridNoThumb"
+/>
   )}
 </div>
+
                 <div className="gridCardBody">
                   
                   <div className="gridTitle">{item.title}</div>

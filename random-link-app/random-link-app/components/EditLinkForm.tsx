@@ -2,7 +2,7 @@
 
 import { FormEvent, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { LinkRecord } from "@/lib/types";
+import type { LinkRecord, TextCardStyle } from "@/lib/types";
 import {
   deleteClientLink,
   insertClientGenre,
@@ -31,6 +31,18 @@ export default function EditLinkForm({
   const { showToast } = useDownloadToast();
   const [url, setUrl] = useState(item.url);
   const [title, setTitle] = useState(item.title);
+  const [textContent, setTextContent] = useState(
+  item.text_content ?? ""
+);
+  const [displayMode, setDisplayMode] = useState<"image" | "text">(
+  item.display_mode ?? "image"
+);
+const [useDefaultTextStyle, setUseDefaultTextStyle] = useState(
+  item.text_style == null
+);
+const [textStyle, setTextStyle] = useState<TextCardStyle>(
+  item.text_style ?? {}
+);
   const [thumbnailUrl, setThumbnailUrl] = useState(item.thumbnail_url || "");
   const [imageFit, setImageFit] = useState<"cover" | "contain">(
   item.image_fit || "cover"
@@ -235,11 +247,14 @@ async function save(e: FormEvent) {
       finalGenre = name;
     }
 
-    await updateClientLink(item.id, {
-      url,
-      title,
-      thumbnailUrl,
-      imageFit,
+await updateClientLink(item.id, {
+  url,
+  title,
+  textContent,
+  displayMode,
+  textStyle: useDefaultTextStyle ? null : textStyle,
+  thumbnailUrl,
+  imageFit,
       genre: finalGenre,
       enabled: showInAll || showInGenre ? 1 : 0,
 showInAll: showInAll ? 1 : 0,
@@ -436,6 +451,234 @@ router.push(getReturnPath());
     ジャンルタブに表示する
   </label>
 </div>
+
+<fieldset
+  style={{
+    border: "1px solid #cfd4dc",
+    borderRadius: 10,
+    padding: "12px",
+    margin: 0,
+  }}
+>
+  <legend style={{ fontWeight: 700 }}>
+    カードの表示
+  </legend>
+
+  <div
+    style={{
+      display: "flex",
+      gap: 20,
+      flexWrap: "wrap",
+    }}
+  >
+    <label
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 6,
+      }}
+    >
+      <input
+        type="radio"
+        name="card-display-mode"
+        checked={displayMode === "image"}
+        onChange={() => setDisplayMode("image")}
+        disabled={busy}
+        style={{ width: "auto", margin: 0 }}
+      />
+      画像表示
+    </label>
+
+    <label
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 6,
+      }}
+    >
+      <input
+        type="radio"
+        name="card-display-mode"
+        checked={displayMode === "text"}
+        onChange={() => setDisplayMode("text")}
+        disabled={busy}
+        style={{ width: "auto", margin: 0 }}
+      />
+      テキスト表示
+    </label>
+  </div>
+
+  <div className="small" style={{ marginTop: 8 }}>
+    画像がない場合や読み込めない場合は、
+    テキスト表示が優先されます。
+  </div>
+</fieldset>
+<div>
+  <label htmlFor="text-content">
+    テキスト表示設定
+  </label>
+
+  <label
+    style={{
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      marginTop: 12,
+      marginBottom: 12,
+    }}
+  >
+    <input
+      type="checkbox"
+      checked={useDefaultTextStyle}
+      onChange={(e) =>
+        setUseDefaultTextStyle(e.target.checked)
+      }
+      style={{
+        width: "auto",
+        margin: 0,
+      }}
+    />
+    全体の標準設定を使用
+  </label>
+
+<div
+  style={{
+    display: "grid",
+    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+    gap: 12,
+  }}
+>
+
+{!useDefaultTextStyle && (
+  <div style={{ marginBottom: 12 }}>
+    <label>
+      背景色
+      <select
+        value={textStyle.backgroundColor ?? ""}
+        onChange={(e) =>
+          setTextStyle((prev) => ({
+            ...prev,
+            backgroundColor: e.target.value || undefined,
+          }))
+        }
+      >
+        <option value="">標準設定</option>
+        <option value="#eeeeee">ライトグレー</option>
+        <option value="#ffffff">ホワイト</option>
+        <option value="#253750">ネイビー</option>
+        <option value="#202124">ブラック</option>
+        <option value="#f1e4c9">クリーム</option>
+        <option value="#214f45">グリーン</option>
+      </select>
+    </label>
+  </div>
+)}
+
+{!useDefaultTextStyle && (
+  <div style={{ marginBottom: 12 }}>
+    <label>
+      文字色
+      <select
+        value={textStyle.color ?? ""}
+        onChange={(e) =>
+          setTextStyle((prev) => ({
+            ...prev,
+            color: e.target.value || undefined,
+          }))
+        }
+      >
+        <option value="">
+          標準設定
+        </option>
+        <option value="#888888">グレー</option>
+        <option value="#222222">ブラック</option>
+        <option value="#ffffff">ホワイト</option>
+        <option value="#ffd700">ゴールド</option>
+      </select>
+    </label>
+  </div>
+)}
+
+{!useDefaultTextStyle && (
+  <div style={{ marginBottom: 12 }}>
+    <label>
+      フォント
+      <select
+        value={textStyle.fontFamily ?? ""}
+        onChange={(e) =>
+          setTextStyle((prev) => ({
+            ...prev,
+            fontFamily: (
+              e.target.value || undefined
+            ) as TextCardStyle["fontFamily"],
+          }))
+        }
+      >
+        <option value="">
+          標準設定
+        </option>
+        <option value="sans-serif">
+          ゴシック体
+        </option>
+        <option value="serif">
+          明朝体
+        </option>
+        <option value="monospace">
+          等幅フォント
+        </option>
+      </select>
+    </label>
+  </div>
+)}
+
+{!useDefaultTextStyle && (
+  <div style={{ marginBottom: 12 }}>
+    <label>
+      文字配置
+      <select
+        value={textStyle.textAlign ?? ""}
+        onChange={(e) =>
+          setTextStyle((prev) => ({
+            ...prev,
+            textAlign: (
+              e.target.value || undefined
+            ) as TextCardStyle["textAlign"],
+          }))
+        }
+      >
+        <option value="">
+          標準設定
+        </option>
+        <option value="center">
+          中央揃え
+        </option>
+        <option value="left">
+          左揃え
+        </option>
+      </select>
+    </label>
+  </div>
+)}
+</div>
+
+  <div className="small" style={{ marginBottom: 8 }}>
+    テキストカードに表示する文字列（改行可能）
+  </div>
+
+  <textarea
+    id="text-content"
+    value={textContent}
+    onChange={(e) => setTextContent(e.target.value)}
+    rows={4}
+    placeholder="未入力の場合は通常のタイトルを表示"
+    style={{
+      width: "100%",
+      boxSizing: "border-box",
+      resize: "vertical",
+    }}
+  />
+</div>
+
 {thumbnailUrl && (
   <div>
     <div className="small">現在のサムネイル</div>

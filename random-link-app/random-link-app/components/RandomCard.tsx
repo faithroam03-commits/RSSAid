@@ -1,9 +1,13 @@
 "use client";
 
+import { useState } from "react";
 import type { LinkRecord } from "@/lib/types";
 import { getDisplayImageUrl } from "@/lib/display-image-url";
+import TextThumbnail from "@/components/TextThumbnail";
 
 export default function RandomCard({ item }: { item?: LinkRecord }) {
+  const [failedThumbnailUrl, setFailedThumbnailUrl] =
+    useState<string | null>(null);
 
   if (!item) {
     return <div className="panel empty">表示できるURLがまだありません。</div>;
@@ -18,18 +22,28 @@ return (
         target="_blank"
         rel="noopener noreferrer"
       >
-        {item.thumbnail_url ? (
+{item.display_mode !== "text" &&
+item.thumbnail_url &&
+failedThumbnailUrl !== item.thumbnail_url ? (
 <img
   className="thumb"
   src={getDisplayImageUrl(item.thumbnail_url)}
   alt=""
   referrerPolicy="no-referrer"
+  onError={() => {
+    setFailedThumbnailUrl(item.thumbnail_url);
+  }}
   style={{
     objectFit: item.image_fit === "contain" ? "contain" : "cover",
   }}
 />
         ) : (
-          <div className="no-thumb">NO IMAGE</div>
+<TextThumbnail
+  title={item.title}
+  textContent={item.text_content}
+  textStyle={item.text_style}
+  className="no-thumb"
+/>
         )}
       </a>
 

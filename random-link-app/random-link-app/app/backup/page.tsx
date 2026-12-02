@@ -112,7 +112,11 @@ const ok = window.confirm(
   `ジャンル ${importData.genres.length}件、` +
   `端末画像 ${importData.media?.length ?? 0}件を` +
   `追加インポートします。\n\n` +
-  `既存データは削除されません。`
+  `既存データは削除されません。` +
+  (importData.textCardSettings
+    ? `\n\n全体のテキストカード表示設定は、` +
+      `バックアップの設定に更新されます。`
+    : "")
 );
 
   if (!ok) {
@@ -125,6 +129,71 @@ const ok = window.confirm(
 
   try {
     const result = await importClientBackup(importData);
+
+const settings = importData.textCardSettings;
+
+if (
+  settings &&
+  typeof settings === "object" &&
+  !Array.isArray(settings)
+) {
+  const backgrounds = [
+    "#eeeeee",
+    "#ffffff",
+    "#253750",
+    "#202124",
+    "#f1e4c9",
+    "#214f45",
+  ];
+
+  const colors = [
+    "#888888",
+    "#222222",
+    "#ffffff",
+    "#ffd700",
+  ];
+
+  if (
+    settings.backgroundColor &&
+    backgrounds.includes(settings.backgroundColor)
+  ) {
+    localStorage.setItem(
+      "randomLinkTextBackgroundColor",
+      settings.backgroundColor
+    );
+  }
+
+  if (
+    settings.color &&
+    colors.includes(settings.color)
+  ) {
+    localStorage.setItem(
+      "randomLinkTextColor",
+      settings.color
+    );
+  }
+
+  if (
+    settings.fontFamily === "sans-serif" ||
+    settings.fontFamily === "serif" ||
+    settings.fontFamily === "monospace"
+  ) {
+    localStorage.setItem(
+      "randomLinkTextFont",
+      settings.fontFamily
+    );
+  }
+
+  if (
+    settings.textAlign === "center" ||
+    settings.textAlign === "left"
+  ) {
+    localStorage.setItem(
+      "randomLinkTextAlign",
+      settings.textAlign
+    );
+  }
+}
 
 setImportResult(
   `インポート完了：リンク ${result.addedLinks}件、` +
@@ -175,9 +244,39 @@ setImportResult(
     const genres = await getClientGenreRecords();
     const media = await exportClientMediaBackup();
 
+const savedFont = localStorage.getItem(
+  "randomLinkTextFont"
+);
+
 const backup: ClientBackupData = {
   version: 2,
   exportedAt: new Date().toISOString(),
+
+  textCardSettings: {
+    backgroundColor:
+      localStorage.getItem(
+        "randomLinkTextBackgroundColor"
+      ) ?? "#eeeeee",
+
+    color:
+      localStorage.getItem(
+        "randomLinkTextColor"
+      ) ?? "#888888",
+
+    fontFamily:
+      savedFont === "serif" ||
+      savedFont === "monospace"
+        ? savedFont
+        : "sans-serif",
+
+    textAlign:
+      localStorage.getItem(
+        "randomLinkTextAlign"
+      ) === "left"
+        ? "left"
+        : "center",
+  },
+
   links,
   genres,
   media,
@@ -323,7 +422,9 @@ const urls = sharedImportData.links
   .map((link) => link.url)
   .filter(
     (url): url is string =>
-      typeof url === "string" && url.trim() !== ""
+      typeof url === "string" &&
+      url.trim() !== "" &&
+      url.trim() !== "/help"
   );
 
       const urlCheckResults: {
@@ -366,7 +467,10 @@ const urls = sharedImportData.links
 
       const blockedCount = urls.length - safeUrls.length;
 
-      const safeUrlSet = new Set(safeUrls);
+const safeUrlSet = new Set([
+  ...safeUrls,
+  "/help",
+]);
 
 
 const sharedMediaMap = new Map<number, string>();
@@ -904,10 +1008,17 @@ const result = await importClientSharedGenre(
 const skippedCount =
   sharedImportData.links.length - result.addedLinks;
 
+const excludedHelpCount = sharedImportData.links.filter(
+  (link) =>
+    typeof link?.url === "string" &&
+    link.url.trim() === "/help"
+).length;
+
 setSharedImportResult(
   `${result.addedLinks}件取り込み、` +
     `${skippedCount}件を取り込みませんでした。` +
-    `（うちWeb Riskブロック：${blockedCount}件）`,
+    `（Web Riskブロック：${blockedCount}件、` +
+    `アプリ内ヘルプ：${excludedHelpCount}件）`,
 );
 
       const records = await getClientGenreRecords();
@@ -1003,11 +1114,18 @@ const result = await importClientSharedGenre(
 const skippedCount =
   sharedImportData.links.length - result.addedLinks;
 
+const excludedHelpCount = sharedImportData.links.filter(
+  (link) =>
+    typeof link?.url === "string" &&
+    link.url.trim() === "/help"
+).length;
+
 setSharedImportResult(
   `${result.addedLinks}件取り込み、` +
     `${skippedCount}件を取り込みませんでした。` +
-    `（うちWeb Riskブロック：` +
-    `${pendingSharedImport.blockedCount}件）`,
+    `（Web Riskブロック：` +
+    `${pendingSharedImport.blockedCount}件、` +
+    `アプリ内ヘルプ：${excludedHelpCount}件）`,
 );
 
       const records = await getClientGenreRecords();
@@ -1467,6 +1585,22 @@ if (
   どちらを選んでも取り込みません。
   GIFは最大5フレームの検査結果を使用します。
 </div>
+
+{sharedImportData?.links.some(
+  (link) => link?.url?.trim() === "/help"
+) && (
+  <div style={{ marginTop: 12 }}>
+    <strong>アプリ内ヘルプの取り扱い</strong>
+    <p>
+      「/help」はRandom Link内部のヘルプページです。
+      共有ジャンルの取り込みでは自動的に除外されます。
+    </p>
+    <p>
+      Web Riskによる危険判定ではありません。
+      どちらの取り込み方法を選んでも対象外です。
+    </p>
+  </div>
+)}
 
           <div
             style={{
