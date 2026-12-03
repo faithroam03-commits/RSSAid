@@ -258,6 +258,8 @@ const PAGE_SIZE = 50;
 const [listPage, setListPage] = useState(1);
 const [pageTotal, setPageTotal] = useState(0);
 const [reloadKey, setReloadKey] = useState(0);
+const [loadedRequestKey, setLoadedRequestKey] =
+  useState<string | null>(null);
 
 const useIndexedPage =
   !bulkMode &&
@@ -268,6 +270,14 @@ const useIndexedPage =
 const requestedPage = useIndexedPage
   ? listPage
   : 0;
+const requestKey = JSON.stringify([
+  useIndexedPage,
+  requestedPage,
+  selectedGenre ?? "",
+  query,
+  status,
+  sort,
+]);
 const shouldScrollToTop = useRef(false);
 
 function changeListPage(page: number) {
@@ -321,12 +331,11 @@ const currentPage = Math.min(
 );
 
 const pageLinks = useIndexedPage
-  ? links
+  ? links.slice(0, PAGE_SIZE)
   : links.slice(
       (currentPage - 1) * PAGE_SIZE,
       currentPage * PAGE_SIZE
     );
-
 
 useEffect(() => {
   setListPage(1);
@@ -395,6 +404,7 @@ setPageTotal(result.total);
       }
 
       setGenres(genreItems);
+      setLoadedRequestKey(requestKey);
 } catch (error) {
   if (active) {
     console.error(
@@ -427,6 +437,7 @@ setPageTotal(result.total);
   useIndexedPage,
   requestedPage,
   reloadKey,
+  requestKey,
 ]);
 
 function makeHref(
@@ -462,9 +473,16 @@ if (page && page > 1) {
       : "/admin";
   }
 
-  if (loading) {
-    return null;
-  }
+if (
+  loading ||
+  (!loadError && loadedRequestKey !== requestKey)
+) {
+  return (
+    <p role="status" className="small">
+      カード一覧を読み込んでいます...
+    </p>
+  );
+}
 
 if (loadError) {
   return (
@@ -1070,7 +1088,7 @@ async function deleteSelectedLinks() {
 <div className="adminBulkHeader">
 
   <p className="small">
-    現在 {links.length} 件登録されています。
+    現在 {totalCount} 件表示対象があります。
   </p>
 
   <button
