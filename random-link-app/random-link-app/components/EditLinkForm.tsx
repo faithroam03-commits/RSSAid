@@ -162,8 +162,36 @@ function getReturnPath() {
 if (fromSlideshow) return "/slideshow";
 
 if (!fromHome) {
-  return returnGenre
-    ? `/admin?genre=${encodeURIComponent(returnGenre)}`
+  const currentParams = new URLSearchParams(
+    window.location.search
+  );
+
+  const params = new URLSearchParams();
+
+  const genreParam =
+    returnGenre || currentParams.get("genre");
+
+  if (genreParam) {
+    params.set("genre", genreParam);
+  }
+
+  for (const key of [
+    "q",
+    "sort",
+    "status",
+    "page",
+  ]) {
+    const value = currentParams.get(key);
+
+    if (value) {
+      params.set(key, value);
+    }
+  }
+
+  const search = params.toString();
+
+  return search
+    ? `/admin?${search}`
     : "/admin";
 }
 

@@ -23,10 +23,12 @@ show_in_genre?: number;
 created_at: string;
 updated_at: string;
     };
-    indexes: {
-      "by-genre": string;
-      "by-enabled": number;
-    };
+indexes: {
+  "by-genre": string;
+  "by-enabled": number;
+  "by-created-at": string;
+  "by-genre-created-at": [string, string];
+};
   };
 
   genres: {
@@ -55,10 +57,10 @@ updated_at: string;
 
 function getClientDb() {
   return openDB<RandomLinkDB>(
-    "random-link-db",
-    2,
-    {
-      upgrade(db, oldVersion) {
+  "random-link-db",
+  3,
+  {
+    upgrade(db, oldVersion, _newVersion, transaction) {
         if (oldVersion < 1) {
           const links = db.createObjectStore("links", {
             keyPath: "id",
@@ -103,6 +105,19 @@ function getClientDb() {
             autoIncrement: true,
           });
         }
+if (oldVersion < 3) {
+  const links = transaction.objectStore("links");
+
+  links.createIndex(
+    "by-created-at",
+    "created_at"
+  );
+
+  links.createIndex(
+    "by-genre-created-at",
+    ["genre", "created_at"]
+  );
+}
       },
     }
   );
@@ -178,6 +193,82 @@ export async function addClientLink() {
 export async function getClientLinks() {
   const db = await getClientDb();
   return db.getAll("links");
+}
+
+export type ClientLinkPageOptions = {
+  page: number;
+  pageSize?: number;
+  genre?: string;
+  order?: "newest" | "oldest";
+};
+
+export async function getClientLinksPage({
+  page,
+  pageSize = 50,
+  genre,
+  order = "newest",
+}: ClientLinkPageOptions) {
+  const db = await getClientDb();
+
+  const tx = db.transaction("links", "readonly");
+
+  const index = genre
+    ? tx.store.index("by-genre-created-at")
+    : tx.store.index("by-created-at");
+
+  const range = genre
+    ? IDBKeyRange.bound(
+        [genre, ""],
+        [genre, "\uffff"]
+      )
+    : undefined;
+
+  const total = await index.count(range);
+
+  const safePage =
+    Number.isSafeInteger(page) && page > 0
+      ? page
+      : 1;
+
+  const safePageSize =
+    Number.isSafeInteger(pageSize) && pageSize > 0
+      ? Math.min(pageSize, 100)
+      : 50;
+
+  const offset = (safePage - 1) * safePageSize;
+
+  const links: Awaited<
+    ReturnType<typeof getClientLinks>
+  > = [];
+
+  if (offset >= total) {
+    await tx.done;
+    return { links, total };
+  }
+
+  const direction =
+    order === "oldest" ? "next" : "prev";
+
+  let cursor = await index.openCursor(
+    range,
+    direction
+  );
+
+  if (cursor && offset > 0) {
+    cursor = await cursor.advance(offset);
+  }
+
+  while (cursor && links.length < safePageSize) {
+    links.push(cursor.value);
+    cursor = await cursor.continue();
+  }
+
+  await tx.done;
+
+  return {
+    links,
+    total,
+  };
 }
 
 export type ClientLinkInput = {

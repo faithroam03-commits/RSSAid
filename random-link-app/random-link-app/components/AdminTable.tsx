@@ -4,7 +4,7 @@ import type { LinkRecord } from "@/lib/types";
 
 type Props = {
   links: LinkRecord[];
-  selectedGenre?: string;
+  editQuery: string;
   onDelete: (id: number) => Promise<void>;
   bulkMode: boolean;
   selectedIds: Set<number>;
@@ -13,12 +13,17 @@ type Props = {
 
 export default function AdminTable({
   links,
-  selectedGenre,
+  editQuery,
   onDelete,
   bulkMode,
   selectedIds,
   onToggleSelected,
 }: Props) {
+function getEditHref(id: number) {
+  return `/admin/${id}${
+    editQuery ? `?${editQuery}` : ""
+  }`;
+}
   async function remove(id: number) {
     if (!confirm("このURLを削除しますか？")) {
       return;
@@ -89,11 +94,7 @@ export default function AdminTable({
                   <div className="actions">
 <a
   className="btn"
-  href={
-    selectedGenre
-      ? `/admin/${item.id}?genre=${encodeURIComponent(selectedGenre)}`
-      : `/admin/${item.id}`
-  }
+  href={getEditHref(item.id)}
 >
                       編集
                     </a>
@@ -155,11 +156,7 @@ export default function AdminTable({
           <div className="actions">
 <a
   className="btn"
-  href={
-    selectedGenre
-      ? `/admin/${item.id}?genre=${encodeURIComponent(selectedGenre)}`
-      : `/admin/${item.id}`
-  }
+  href={getEditHref(item.id)}
 >
               編集
             </a>

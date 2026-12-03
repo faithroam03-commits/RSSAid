@@ -8,6 +8,7 @@ import {
   deleteClientLink,
   getClientGenres,
   getClientLinks,
+  getClientLinksPage,
   insertClientGenre,
   updateClientLink,
 } from "@/lib/client-db";
@@ -46,6 +47,7 @@ export default function AdminClient({
     Awaited<ReturnType<typeof getClientLinks>>
   >([]);
   const [loading, setLoading] = useState(true);
+const [loadError, setLoadError] = useState("");
 const [bulkMode, setBulkMode] = useState(false);
 const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
 const [bulkGenre, setBulkGenre] = useState("");
@@ -201,19 +203,6 @@ useEffect(() => {
   };
 }, [bulkDownloading]);
 
-  useEffect(() => {
-    async function load() {
-      const genreItems = await getClientGenres();
-      const linkItems = await getClientLinks();
-
-      setGenres(genreItems);
-      setAllLinks(linkItems);
-      setLoading(false);
-    }
-
-    load();
-  }, []);
-
   const genreLinks = selectedGenre
     ? allLinks.filter(
         (link) => link.genre === selectedGenre
@@ -264,7 +253,186 @@ useEffect(() => {
     );
   });
 
-  function makeHref(genre?: string) {
+const PAGE_SIZE = 50;
+
+const [listPage, setListPage] = useState(1);
+const [pageTotal, setPageTotal] = useState(0);
+const [reloadKey, setReloadKey] = useState(0);
+
+const useIndexedPage =
+  !bulkMode &&
+  query === "" &&
+  status === "all" &&
+  (sort === "newest" || sort === "oldest");
+
+const requestedPage = useIndexedPage
+  ? listPage
+  : 0;
+const shouldScrollToTop = useRef(false);
+
+function changeListPage(page: number) {
+  const params = new URLSearchParams(
+    window.location.search
+  );
+
+  if (page > 1) {
+    params.set("page", String(page));
+  } else {
+    params.delete("page");
+  }
+
+  const search = params.toString();
+
+  window.history.replaceState(
+    window.history.state,
+    "",
+    `/admin${search ? `?${search}` : ""}`
+  );
+
+  shouldScrollToTop.current = true;
+  setListPage(page);
+}
+
+useEffect(() => {
+  if (!shouldScrollToTop.current) {
+    return;
+  }
+
+  shouldScrollToTop.current = false;
+
+  window.scrollTo({
+    top: 0,
+    behavior: "instant",
+  });
+}, [listPage]);
+
+const totalCount = useIndexedPage
+  ? pageTotal
+  : links.length;
+
+const totalPages = Math.max(
+  1,
+  Math.ceil(totalCount / PAGE_SIZE)
+);
+
+const currentPage = Math.min(
+  listPage,
+  totalPages
+);
+
+const pageLinks = useIndexedPage
+  ? links
+  : links.slice(
+      (currentPage - 1) * PAGE_SIZE,
+      currentPage * PAGE_SIZE
+    );
+
+
+useEffect(() => {
+  setListPage(1);
+}, [selectedGenre, query, status, sort]);
+
+useEffect(() => {
+  const pageParam = new URLSearchParams(
+    window.location.search
+  ).get("page");
+
+  if (pageParam === null) return;
+
+  const savedPage = Number(pageParam);
+
+  if (
+    Number.isSafeInteger(savedPage) &&
+    savedPage > 0
+  ) {
+    setListPage(savedPage);
+  }
+}, []);
+
+useEffect(() => {
+  let active = true;
+
+async function load() {
+  setLoading(true);
+  setLoadError("");
+
+  try {
+      const genreItems = await getClientGenres();
+
+      if (useIndexedPage) {
+const result = await getClientLinksPage({
+  page: requestedPage,
+  pageSize: PAGE_SIZE,
+  genre: selectedGenre,
+  order:
+    sort === "oldest"
+      ? "oldest"
+      : "newest",
+});
+
+if (!active) return;
+
+const lastPage = Math.max(
+  1,
+  Math.ceil(result.total / PAGE_SIZE)
+);
+
+if (requestedPage > lastPage) {
+  setPageTotal(result.total);
+  changeListPage(lastPage);
+  return;
+}
+
+setAllLinks(result.links);
+setPageTotal(result.total);
+      } else {
+        const linkItems = await getClientLinks();
+
+        if (!active) return;
+
+        setAllLinks(linkItems);
+        setPageTotal(linkItems.length);
+      }
+
+      setGenres(genreItems);
+} catch (error) {
+  if (active) {
+    console.error(
+      "カード一覧の読み込みに失敗しました。",
+      error
+    );
+
+    setLoadError(
+      "カード一覧を読み込めませんでした。" +
+      "再読み込みをお試しください。"
+    );
+  }
+} finally {
+      if (active) {
+        setLoading(false);
+      }
+    }
+  }
+
+  void load();
+
+  return () => {
+    active = false;
+  };
+}, [
+  selectedGenre,
+  query,
+  sort,
+  status,
+  useIndexedPage,
+  requestedPage,
+  reloadKey,
+]);
+
+function makeHref(
+  genre?: string,
+  page?: number
+) {
     const search = new URLSearchParams();
 
     if (genre) {
@@ -283,6 +451,10 @@ useEffect(() => {
       search.set("status", status);
     }
 
+if (page && page > 1) {
+  search.set("page", String(page));
+}
+
     const value = search.toString();
 
     return value
@@ -294,13 +466,44 @@ useEffect(() => {
     return null;
   }
 
-        async function removeLink(id: number) {
+if (loadError) {
+  return (
+    <div
+      role="alert"
+      className="panel"
+      style={{
+        padding: 20,
+        marginTop: 20,
+      }}
+    >
+      <p style={{ color: "#b91c1c" }}>
+        {loadError}
+      </p>
+
+      <button
+        type="button"
+        className="btn"
+        onClick={() =>
+          setReloadKey((current) => current + 1)
+        }
+      >
+        再読み込み
+      </button>
+    </div>
+  );
+}
+
+async function removeLink(id: number) {
   await deleteClientLink(id);
 
   setAllLinks((current) =>
     current.filter((item) => item.id !== id)
   );
-        }
+
+  if (useIndexedPage) {
+    setReloadKey((current) => current + 1);
+  }
+}
 
 function toggleBulkMode() {
   setBulkMode((current) => {
@@ -334,7 +537,7 @@ function toggleSelected(id: number) {
 }
 
 function toggleAllVisible() {
-  const visibleIds = links.map((item) => item.id);
+  const visibleIds = pageLinks.map((item) => item.id);
   const allSelected =
     visibleIds.length > 0 &&
     visibleIds.every((id) => selectedIds.has(id));
@@ -1108,14 +1311,187 @@ async function deleteSelectedLinks() {
   </div>
 )}
 
+{totalCount > 0 && (
+  <div
+    style={{
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "center",
+      gap: 12,
+      marginTop: 20,
+      marginBottom: 20,
+    }}
+  >
+    <div className="small">
+全{totalCount}件中、
+{(currentPage - 1) * PAGE_SIZE + 1}
+〜
+{Math.min(
+  currentPage * PAGE_SIZE,
+  totalCount
+)}
+件を表示
+    </div>
+
+<div
+  style={{
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flexWrap: "wrap",
+    gap: 8,
+  }}
+>
+  <button
+    type="button"
+    className="btn"
+    disabled={currentPage <= 1}
+    onClick={() => changeListPage(1)}
+    aria-label="最初のページへ"
+    title="最初のページへ"
+  >
+    «
+  </button>
+
+  <button
+    type="button"
+    className="btn"
+    disabled={currentPage <= 1}
+    onClick={() =>
+      changeListPage(currentPage - 1)
+    }
+  >
+    前へ
+  </button>
+
+  <span>
+    {currentPage} / {totalPages} ページ
+  </span>
+
+  <button
+    type="button"
+    className="btn"
+    disabled={currentPage >= totalPages}
+    onClick={() =>
+      changeListPage(currentPage + 1)
+    }
+  >
+    次へ
+  </button>
+
+  <button
+    type="button"
+    className="btn"
+    disabled={currentPage >= totalPages}
+    onClick={() =>
+      changeListPage(totalPages)
+    }
+    aria-label="最後のページへ"
+    title="最後のページへ"
+  >
+    »
+  </button>
+</div>
+  </div>
+)}
+
 <AdminTable
-  links={links}
-  selectedGenre={selectedGenre}
+  links={pageLinks}
+  editQuery={
+    makeHref(
+      selectedGenre,
+      currentPage
+    ).split("?")[1] ?? ""
+  }
   onDelete={removeLink}
   bulkMode={bulkMode}
   selectedIds={selectedIds}
   onToggleSelected={toggleSelected}
 />
+
+{totalCount > 0 && (
+  <div
+    style={{
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "center",
+      gap: 12,
+      marginTop: 20,
+      marginBottom: 24,
+    }}
+  >
+    <div className="small">
+      全{links.length}件中、
+      {(currentPage - 1) * PAGE_SIZE + 1}
+      〜
+      {Math.min(
+        currentPage * PAGE_SIZE,
+        links.length
+      )}
+      件を表示
+    </div>
+
+<div
+  style={{
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flexWrap: "wrap",
+    gap: 8,
+  }}
+>
+  <button
+    type="button"
+    className="btn"
+    disabled={currentPage <= 1}
+    onClick={() => changeListPage(1)}
+    aria-label="最初のページへ"
+    title="最初のページへ"
+  >
+    «
+  </button>
+
+  <button
+    type="button"
+    className="btn"
+    disabled={currentPage <= 1}
+    onClick={() =>
+      changeListPage(currentPage - 1)
+    }
+  >
+    前へ
+  </button>
+
+  <span>
+    {currentPage} / {totalPages} ページ
+  </span>
+
+  <button
+    type="button"
+    className="btn"
+    disabled={currentPage >= totalPages}
+    onClick={() =>
+      changeListPage(currentPage + 1)
+    }
+  >
+    次へ
+  </button>
+
+  <button
+    type="button"
+    className="btn"
+    disabled={currentPage >= totalPages}
+    onClick={() =>
+      changeListPage(totalPages)
+    }
+    aria-label="最後のページへ"
+    title="最後のページへ"
+  >
+    »
+  </button>
+</div>
+  </div>
+)}
 
 {bulkMode &&
   bulkDownloading &&
