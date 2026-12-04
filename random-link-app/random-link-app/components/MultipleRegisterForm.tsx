@@ -1102,11 +1102,39 @@ setItems((prev) =>
       {item.status === "retry" && "再試行待ち"}
     </p>
 
-    {item.notice && (
-      <p role="alert" style={{ color: "crimson" }}>
+{item.notice && (
+  <p
+    role={
+      item.status === "unsafe" ||
+      item.status === "safety_error"
+        ? "alert"
+        : "status"
+    }
+    style={{
+      color:
+        item.status === "unsafe" ||
+        item.status === "safety_error"
+          ? "crimson"
+          : item.status === "retry"
+            ? "#b45309"
+            : "inherit",
+    }}
+  >
+    {item.status === "metadata_error" ? (
+      <>
+        ページ情報を自動取得できませんでした。
+        {" "}
         {item.notice}
-      </p>
+        <br />
+        {item.notice.includes("404")
+          ? "URLのリンク先を確認してください。タイトルを手入力して登録することもできます。"
+          : "タイトルを手入力して登録できます。"}
+      </>
+    ) : (
+      item.notice
     )}
+  </p>
+)}
     <p>
       登録前の安全性確認：
       {item.status === "unsafe" ||
