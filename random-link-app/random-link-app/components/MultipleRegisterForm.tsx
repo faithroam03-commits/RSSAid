@@ -279,6 +279,11 @@ const [availableGenres, setAvailableGenres] = useState(genres);
   const [isFetching, setIsFetching] = useState(false);
   const [fetchProgress, setFetchProgress] = useState(0);
   const [fetchTotal, setFetchTotal] = useState(0);
+  const [metadataRetryWait, setMetadataRetryWait] =
+  useState<{
+    secondsLeft: number;
+    reason: string;
+  } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saveProgress, setSaveProgress] = useState(0);
   const [saveTotal, setSaveTotal] = useState(0);
@@ -321,12 +326,35 @@ const { showToast } = useDownloadToast();
       );
     }
     }
-  
-    async function fetchItemMetadata(item: UrlItem): Promise<UrlItem> {
-    if (!item.valid) {
-      return item;
-    }
 
+async function waitBeforeMetadataRetry(
+  seconds: number,
+  reason: string
+) {
+  for (let left = seconds; left > 0; left--) {
+    setMetadataRetryWait({
+      secondsLeft: left,
+      reason,
+    });
+
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 1000);
+    });
+  }
+
+  setMetadataRetryWait(null);
+}
+
+async function fetchItemMetadata(
+  item: UrlItem
+): Promise<UrlItem> {
+  if (!item.valid) {
+    return item;
+  }
+
+  const MAX_ATTEMPTS = 3;
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
       const res = await fetch("/api/scan-images", {
         method: "POST",
@@ -338,9 +366,27 @@ const { showToast } = useDownloadToast();
 
       const data = await res.json();
 
+      if (res.status === 429) {
+        if (attempt < MAX_ATTEMPTS) {
+          await waitBeforeMetadataRetry(
+            65,
+            `アクセス制限が発生しました（再試行 ${attempt}/${MAX_ATTEMPTS - 1}）`
+          );
+          continue;
+        }
+
+        return {
+          ...item,
+          status: "retry",
+          notice:
+            "アクセス制限が続いたため自動再試行を停止しました。後で再試行してください。",
+        };
+      }
+
       if (!res.ok) {
         const message =
-          data.error || "ページ情報の取得に失敗しました。";
+          data.error ||
+          "ページ情報の取得に失敗しました。";
 
         if (data.errorCode === "UNSAFE_URL") {
           return {
@@ -358,12 +404,17 @@ const { showToast } = useDownloadToast();
           };
         }
 
-        if (res.status === 429) {
-          return {
-            ...item,
-            status: "retry",
-            notice: message,
-          };
+        // 安全性確認の一時的な失敗も再試行する
+        if (
+          res.status === 503 &&
+          data.errorCode === "SAFETY_CHECK_FAILED" &&
+          attempt < MAX_ATTEMPTS
+        ) {
+          await waitBeforeMetadataRetry(
+            attempt * 20,
+            `安全性確認に失敗しました（再試行 ${attempt}/${MAX_ATTEMPTS - 1}）`
+          );
+          continue;
         }
 
         return {
@@ -385,14 +436,29 @@ const { showToast } = useDownloadToast();
         notice: "",
       };
     } catch {
+      if (attempt < MAX_ATTEMPTS) {
+        await waitBeforeMetadataRetry(
+          attempt * 10,
+          `通信に失敗しました（再試行 ${attempt}/${MAX_ATTEMPTS - 1}）`
+        );
+        continue;
+      }
+
       return {
         ...item,
         status: "retry",
         notice:
-          "通信に失敗しました。後でもう一度取得してください。",
+          "通信に失敗しました。自動再試行の上限に達したため、後でもう一度取得してください。",
       };
     }
-    }
+  }
+
+  return {
+    ...item,
+    status: "retry",
+    notice: "ページ情報を取得できませんでした。",
+  };
+}
 
     async function fetchAllMetadata(targetItems: UrlItem[]) {
     if (isFetching) {
@@ -462,7 +528,8 @@ const { showToast } = useDownloadToast();
         }
       }
     } finally {
-      setIsFetching(false);
+  setMetadataRetryWait(null);
+  setIsFetching(false);
     }
     }
   
@@ -818,9 +885,12 @@ disabled={isFetching || isSaving || isCheckingSafety}
   {isFetching ? "ページ情報を取得中..." : "URLを読み込む"}
 </button>
 
-{isFetching && (
-  <p role="status">
-    ページ情報を取得中：{fetchProgress} / {fetchTotal}件
+{isFetching && metadataRetryWait && (
+  <p role="status" style={{ color: "#b45309" }}>
+    {metadataRetryWait.reason}
+    <br />
+    あと {metadataRetryWait.secondsLeft} 秒で
+    自動的に取得を再開します。
   </p>
 )}
 
