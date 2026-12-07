@@ -85,7 +85,10 @@ export default function RegisterPageClient({
       ) : registerTab === "media" ? (
         <MediaRegisterForm genres={genres} />
       ) : (
-        <MultipleRegisterForm genres={genres} />
+<MultipleRegisterForm
+  genres={genres}
+  initialUrl={initialUrl}
+/>
       )}
     </>
   );

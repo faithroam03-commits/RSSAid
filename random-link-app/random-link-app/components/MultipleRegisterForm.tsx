@@ -9,6 +9,7 @@ import { getDisplayImageUrl } from "@/lib/display-image-url";
 
 type Props = {
   genres: string[];
+  initialUrl?: string;
 };
 
 type UrlItem = {
@@ -265,8 +266,9 @@ async function convertThumbnailFile(
 
 export default function MultipleRegisterForm({
   genres,
+  initialUrl = "",
 }: Props) {
-const [urlText, setUrlText] = useState("");
+const [urlText, setUrlText] = useState(initialUrl);
 const [repeatCount, setRepeatCount] = useState("1");
 const [genre, setGenre] = useState("New");
 const [availableGenres, setAvailableGenres] = useState(genres);
@@ -588,7 +590,7 @@ const nextItems: UrlItem[] = expandedLines.map(
     number: index + 1,
     value,
     valid: isValidHttpUrl(value),
-    title: "",
+    title: value,
     thumbnailUrl: "",
     imageFit: "contain",
     candidates: [],
@@ -1158,26 +1160,74 @@ setItems((prev) =>
 
 {(item.status === "ready" ||
   item.status === "metadata_error") && (
-  <label>
-    タイトル
-<input
-  type="text"
-  value={item.title}
-  disabled={isSaving || isCheckingSafety || item.saveStatus === "saved"}
-  onChange={(e) => {
-        const nextTitle = e.target.value;
+  <div>
+    <label htmlFor={`bulk-title-${item.number}`}>
+      タイトル
+    </label>
 
-        setItems((prev) =>
-          prev.map((current) =>
-            current.number === item.number
-              ? { ...current, title: nextTitle }
-              : current
-          )
-        );
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
       }}
-      placeholder="タイトルを入力"
-    />
-  </label>
+    >
+      <input
+        id={`bulk-title-${item.number}`}
+        type="text"
+        value={item.title}
+        disabled={
+          isSaving ||
+          isCheckingSafety ||
+          item.saveStatus === "saved"
+        }
+        onChange={(e) => {
+          const nextTitle = e.target.value;
+
+          setItems((prev) =>
+            prev.map((current) =>
+              current.number === item.number
+                ? { ...current, title: nextTitle }
+                : current
+            )
+          );
+        }}
+        placeholder="タイトルを入力"
+        style={{
+          flex: 1,
+          minWidth: 0,
+        }}
+      />
+
+      <button
+        type="button"
+        className="btn"
+        onClick={() => {
+          setItems((prev) =>
+            prev.map((current) =>
+              current.number === item.number
+                ? { ...current, title: "" }
+                : current
+            )
+          );
+        }}
+        disabled={
+          isSaving ||
+          isCheckingSafety ||
+          item.saveStatus === "saved" ||
+          !item.title
+        }
+        aria-label={`No.${item.number}のタイトルをクリア`}
+        title="タイトルをクリア"
+        style={{
+          flexShrink: 0,
+          minWidth: 40,
+        }}
+      >
+        ×
+      </button>
+    </div>
+  </div>
 )}
 
 {(item.status === "ready" ||
