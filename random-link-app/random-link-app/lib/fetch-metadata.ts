@@ -621,6 +621,80 @@ function getEbookJapanMetadataUrl(
   return metadataUrl;
 }
 
+function getPixivArtworkId(url: URL): string | null {
+  const hostname = url.hostname.toLowerCase();
+
+  if (
+    hostname !== "pixiv.net" &&
+    hostname !== "www.pixiv.net"
+  ) {
+    return null;
+  }
+
+  const match = url.pathname.match(
+    /^\/(?:en\/)?artworks\/(\d{1,20})\/?$/
+  );
+
+  return match?.[1] ?? null;
+}
+
+async function fetchPixivTitle(
+  artworkId: string
+): Promise<string | null> {
+  const apiUrl = new URL(
+    `https://www.pixiv.net/ajax/illust/${artworkId}`
+  );
+
+  // 固定したPixivのAPI接続先もSSRFチェックする
+  try {
+    await assertSafeUrl(apiUrl.toString());
+  } catch {
+    return null;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    TIMEOUT_MS
+  );
+
+  try {
+    const res = await fetch(apiUrl, {
+      signal: controller.signal,
+      redirect: "error",
+      headers: {
+        accept: "application/json",
+      },
+    });
+
+    if (!res.ok) {
+      return null;
+    }
+
+    const data = (await res.json()) as {
+      error?: boolean;
+      body?: {
+        title?: string;
+      };
+    };
+
+    if (
+      data.error !== false ||
+      typeof data.body?.title !== "string"
+    ) {
+      return null;
+    }
+
+    const title = data.body.title.trim();
+
+    return title ? title.slice(0, 300) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchPageMetadata(rawUrl: string, redirectCount = 0) {
   const initialUrl = await assertSafeUrl(rawUrl);
 
@@ -739,7 +813,32 @@ if (res.status >= 300 && res.status < 400) {
   return fetchPageMetadata(next, redirectCount + 1);
 }
     
-    if (!res.ok) throw new Error(`ページ取得に失敗しました (${res.status})`);
+if (!res.ok) {
+  if (res.status === 403) {
+    const artworkId = getPixivArtworkId(initialUrl);
+
+    if (artworkId) {
+      const pixivTitle = await fetchPixivTitle(
+        artworkId
+      );
+
+      if (pixivTitle) {
+        await res.body?.cancel();
+
+        return {
+          finalUrl: initialUrl.toString(),
+          title: pixivTitle,
+          thumbnailUrl: "",
+          imageCandidates: [],
+        };
+      }
+    }
+  }
+
+  throw new Error(
+    `ページ取得に失敗しました (${res.status})`
+  );
+}
 
 const contentType = (
   res.headers.get("content-type") || ""
