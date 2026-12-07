@@ -10,6 +10,7 @@ import { getDisplayImageUrl } from "@/lib/display-image-url";
 type Props = {
   genres: string[];
   initialUrl?: string;
+  initialTitle?: string;
 };
 
 type UrlItem = {
@@ -267,6 +268,7 @@ async function convertThumbnailFile(
 export default function MultipleRegisterForm({
   genres,
   initialUrl = "",
+  initialTitle = "",
 }: Props) {
 const [urlText, setUrlText] = useState(initialUrl);
 const [repeatCount, setRepeatCount] = useState("1");
@@ -590,7 +592,10 @@ const nextItems: UrlItem[] = expandedLines.map(
     number: index + 1,
     value,
     valid: isValidHttpUrl(value),
-    title: value,
+    title:
+      value === initialUrl && initialTitle.trim()
+        ? initialTitle.trim()
+        : value,
     thumbnailUrl: "",
     imageFit: "contain",
     candidates: [],

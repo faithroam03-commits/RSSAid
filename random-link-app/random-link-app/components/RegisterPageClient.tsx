@@ -88,6 +88,7 @@ export default function RegisterPageClient({
 <MultipleRegisterForm
   genres={genres}
   initialUrl={initialUrl}
+  initialTitle={initialTitle}
 />
       )}
     </>
