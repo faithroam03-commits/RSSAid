@@ -53,12 +53,19 @@ indexes: {
       created_at: string;
     };
   };
+    linkIdSequence: {
+    key: string;
+    value: {
+      key: string;
+      nextId: number;
+    };
+  };
 }
 
 function getClientDb() {
   return openDB<RandomLinkDB>(
   "random-link-db",
-  3,
+  4,
   {
     upgrade(db, oldVersion, _newVersion, transaction) {
         if (oldVersion < 1) {
@@ -117,6 +124,11 @@ if (oldVersion < 3) {
     "by-genre-created-at",
     ["genre", "created_at"]
   );
+}
+if (oldVersion < 4) {
+  db.createObjectStore("linkIdSequence", {
+    keyPath: "key",
+  });
 }
       },
     }
@@ -271,9 +283,45 @@ export async function getClientLinksPage({
   };
 }
 
+export async function reserveClientLinkId(): Promise<number> {
+  const db = await getClientDb();
+
+  const tx = db.transaction(
+    ["links", "linkIdSequence"],
+    "readwrite"
+  );
+
+  const linksStore = tx.objectStore("links");
+  const sequenceStore = tx.objectStore("linkIdSequence");
+
+  const latest = await linksStore.openCursor(null, "prev");
+  const sequence = await sequenceStore.get("links");
+
+  const latestId =
+    typeof latest?.primaryKey === "number"
+      ? latest.primaryKey
+      : 0;
+
+  const id = Math.max(
+    Date.now(),
+    latestId + 1,
+    sequence?.nextId ?? 0
+  );
+
+  await sequenceStore.put({
+    key: "links",
+    nextId: id + 1,
+  });
+
+  await tx.done;
+
+  return id;
+}
+
 export type ClientLinkInput = {
   url: string;
   title: string;
+  reservedId?: number;
   thumbnailUrl?: string | null;
 imageFit?: "cover" | "contain";
 textContent?: string | null;
@@ -293,17 +341,62 @@ export async function insertClientLink(input: ClientLinkInput) {
   const db = await getClientDb();
   const now = new Date().toISOString();
 
-  const tx = db.transaction("links", "readwrite");
-const latest = await tx.store.openCursor(null, "prev");
-const id = Math.max(
-  Date.now(),
-  (latest?.primaryKey ?? 0) + 1
+const tx = db.transaction(
+  ["links", "linkIdSequence"],
+  "readwrite"
 );
+
+const linksStore = tx.objectStore("links");
+const sequenceStore = tx.objectStore("linkIdSequence");
+
+const latest = await linksStore.openCursor(null, "prev");
+const sequence = await sequenceStore.get("links");
+
+const latestId =
+  typeof latest?.primaryKey === "number"
+    ? latest.primaryKey
+    : 0;
+
+let id: number;
+
+if (input.reservedId !== undefined) {
+  if (
+    !Number.isSafeInteger(input.reservedId) ||
+    input.reservedId <= 0
+  ) {
+    throw new Error("予約済みカードIDが正しくありません。");
+  }
+
+  const existing = await linksStore.get(input.reservedId);
+
+  if (existing) {
+    throw new Error(
+      "予約済みカードIDはすでに使用されています。"
+    );
+  }
+
+  id = input.reservedId;
+} else {
+  id = Math.max(
+    Date.now(),
+    latestId + 1,
+    sequence?.nextId ?? 0
+  );
+}
+
+await sequenceStore.put({
+  key: "links",
+  nextId: Math.max(
+    sequence?.nextId ?? 0,
+    latestId + 1,
+    id + 1
+  ),
+});
 
   const showInAll = input.showInAll ?? 1;
   const showInGenre = input.showInGenre ?? 1;
 
-  await tx.store.add({
+  await linksStore.add({
     id,
     url: input.url,
     title: input.title,

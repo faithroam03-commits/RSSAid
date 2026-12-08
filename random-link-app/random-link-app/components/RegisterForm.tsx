@@ -6,6 +6,7 @@ import {
   hasClientLinkByUrl,
   insertClientGenre,
   insertClientLink,
+  reserveClientLinkId,
 } from "@/lib/client-db";
 
 import { getDisplayImageUrl } from "@/lib/display-image-url";
@@ -40,8 +41,8 @@ export default function RegisterForm({
   const [candidates, setCandidates] = useState<string[]>([]);
   const preDownloadRef = useRef<{
   url: string;
-  id: string;
-  } | null>(null);
+  id: number;
+} | null>(null);
 const downloadRunningRef = useRef(false);
  const router = useRouter();
  const autoFetchStarted = useRef(false);
@@ -324,7 +325,13 @@ if (!safetyResult?.safe) {
     finalGenre = name;
   }
 
+const reservedId =
+  preDownloadRef.current?.url === url
+    ? preDownloadRef.current.id
+    : undefined;
+
 await insertClientLink({
+  reservedId,
   url,
   title,
   thumbnailUrl,
@@ -490,15 +497,17 @@ onClick={async () => {
   showToast("loading", "画像を保存中…");
 
   try {
-    const candidateNumber =
-      candidates.findIndex((src) => src === thumbnailUrl) + 1;
+const candidateNumber = Math.max(
+  1,
+  candidates.findIndex((src) => src === thumbnailUrl) + 1
+);
 
-    if (preDownloadRef.current?.url !== url) {
-      preDownloadRef.current = {
-        url,
-        id: crypto.randomUUID().slice(0, 8),
-      };
-    }
+if (preDownloadRef.current?.url !== url) {
+  preDownloadRef.current = {
+    url,
+    id: await reserveClientLinkId(),
+  };
+}
 
     const result = await downloadThumbnail(
       getDisplayImageUrl(thumbnailUrl),

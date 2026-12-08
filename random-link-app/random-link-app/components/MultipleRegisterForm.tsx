@@ -2,7 +2,10 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { insertClientLink } from "@/lib/client-db";
+import {
+  insertClientLink,
+  reserveClientLinkId,
+} from "@/lib/client-db";
 import { downloadThumbnail } from "@/lib/download-thumbnail";
 import { useDownloadToast } from "@/components/DownloadToastProvider";
 import { getDisplayImageUrl } from "@/lib/display-image-url";
@@ -294,7 +297,7 @@ const [availableGenres, setAvailableGenres] = useState(genres);
   const [isCheckingSafety, setIsCheckingSafety] = useState(false);
   const [showExcludeConfirm, setShowExcludeConfirm] = useState(false);
 const preDownloadIdsRef = useRef<
-  Map<number, { url: string; id: string }>
+  Map<number, { url: string; id: number }>
 >(new Map());
 
 const downloadRunningNumbersRef =
@@ -610,10 +613,12 @@ const nextItems: UrlItem[] = expandedLines.map(
   })
 );
 
-    setItems(nextItems);
-    setError("");
-    setHasLoaded(true);
-    void fetchAllMetadata(nextItems);
+preDownloadIdsRef.current.clear();
+
+setItems(nextItems);
+setError("");
+setHasLoaded(true);
+void fetchAllMetadata(nextItems);
   }
 
 async function handleRequestSave() {
@@ -782,7 +787,14 @@ async function saveCheckedItems(
       );
 
       try {
+const preDownload =
+  preDownloadIdsRef.current.get(item.number);
+
 await insertClientLink({
+  reservedId:
+    preDownload?.url === item.value
+      ? preDownload.id
+      : undefined,
   url: item.value,
   title: item.title.trim(),
   thumbnailUrl: item.thumbnailUrl,
@@ -1405,19 +1417,21 @@ onClick={async () => {
   showToast("loading", `No.${item.number}の画像を保存中…`);
 
   try {
-    const candidateNumber =
-      item.candidates.findIndex(
-        (candidate) => candidate === item.thumbnailUrl
-      ) + 1;
+const candidateNumber = Math.max(
+  1,
+  item.candidates.findIndex(
+    (candidate) => candidate === item.thumbnailUrl
+  ) + 1
+);
 
     let preDownload =
       preDownloadIdsRef.current.get(item.number);
 
-    if (!preDownload || preDownload.url !== item.value) {
-      preDownload = {
-        url: item.value,
-        id: crypto.randomUUID().slice(0, 8),
-      };
+if (!preDownload || preDownload.url !== item.value) {
+  preDownload = {
+    url: item.value,
+    id: await reserveClientLinkId(),
+  };
 
       preDownloadIdsRef.current.set(
         item.number,

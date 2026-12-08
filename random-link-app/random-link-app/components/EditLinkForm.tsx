@@ -541,7 +541,11 @@ router.push(getReturnPath());
     テキスト表示が優先されます。
   </div>
 </fieldset>
-<div>
+<div
+  style={{
+    display: displayMode === "text" ? "block" : "none",
+  }}
+>
   <label htmlFor="text-content">
     テキスト表示設定
   </label>
@@ -745,8 +749,10 @@ onClick={async () => {
   showToast("loading", "画像を保存中…");
 
   try {
-    const candidateNumber =
-      candidates.findIndex((src) => src === thumbnailUrl) + 1;
+const candidateNumber = Math.max(
+  1,
+  candidates.findIndex((src) => src === thumbnailUrl) + 1
+);
 
     const result = await downloadThumbnail(
       getDisplayImageUrl(thumbnailUrl),
