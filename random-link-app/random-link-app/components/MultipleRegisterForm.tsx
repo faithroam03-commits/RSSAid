@@ -9,6 +9,7 @@ import {
 import { downloadThumbnail } from "@/lib/download-thumbnail";
 import { useDownloadToast } from "@/components/DownloadToastProvider";
 import { getDisplayImageUrl } from "@/lib/display-image-url";
+import { saveThumbnailHistory } from "@/lib/thumbnail-history";
 
 type Props = {
   genres: string[];
@@ -297,7 +298,14 @@ const [availableGenres, setAvailableGenres] = useState(genres);
   const [isCheckingSafety, setIsCheckingSafety] = useState(false);
   const [showExcludeConfirm, setShowExcludeConfirm] = useState(false);
 const preDownloadIdsRef = useRef<
-  Map<number, { url: string; id: number }>
+  Map<
+    number,
+    {
+      url: string;
+      id: number;
+      savedFiles: Map<string, string>;
+    }
+  >
 >(new Map());
 
 const downloadRunningNumbersRef =
@@ -790,7 +798,7 @@ async function saveCheckedItems(
 const preDownload =
   preDownloadIdsRef.current.get(item.number);
 
-await insertClientLink({
+const insertedId = await insertClientLink({
   reservedId:
     preDownload?.url === item.value
       ? preDownload.id
@@ -803,6 +811,31 @@ await insertClientLink({
   showInAll: item.showInAll ? 1 : 0,
   showInGenre: item.showInGenre ? 1 : 0,
 });
+
+const downloaded =
+  preDownloadIdsRef.current.get(item.number);
+
+if (
+  downloaded?.url === item.value &&
+  downloaded.id === insertedId
+) {
+  const savedFileName =
+    downloaded.savedFiles.get(item.thumbnailUrl);
+
+  if (savedFileName) {
+    try {
+      await saveThumbnailHistory(
+        insertedId,
+        savedFileName
+      );
+    } catch (error) {
+      console.error(
+        `No.${item.number}の画像保存履歴の記録に失敗しました:`,
+        error
+      );
+    }
+  }
+}
 
         setItems((prev) =>
           prev.map((current) =>
@@ -1431,6 +1464,7 @@ if (!preDownload || preDownload.url !== item.value) {
   preDownload = {
     url: item.value,
     id: await reserveClientLinkId(),
+    savedFiles: new Map(),
   };
 
       preDownloadIdsRef.current.set(
@@ -1454,6 +1488,20 @@ if (!preDownload || preDownload.url !== item.value) {
       );
       return;
     }
+
+const downloaded =
+  preDownloadIdsRef.current.get(item.number);
+
+if (
+  result.saveMethod === "folder" &&
+  downloaded?.url === item.value &&
+  downloaded.id === preDownload.id
+) {
+  downloaded.savedFiles.set(
+    item.thumbnailUrl,
+    result.fileName
+  );
+}
 
     if (result.saveMethod === "folder") {
       showToast(

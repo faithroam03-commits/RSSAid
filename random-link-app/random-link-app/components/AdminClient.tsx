@@ -581,23 +581,58 @@ async function selectUnsavedThumbnails() {
       await getSavedThumbnailIds()
     );
 
+    const startIndex =
+      (currentPage - 1) * PAGE_SIZE;
+
     const unsaved = links
-      .filter((link) => !savedIds.has(link.id))
+      .map((link, index) => ({
+        link,
+        page: Math.floor(index / PAGE_SIZE) + 1,
+      }))
+      .slice(startIndex)
+      .filter(({ link }) => !savedIds.has(link.id))
       .slice(0, 100);
 
     setSelectedIds(
-      new Set(unsaved.map((link) => link.id))
+      new Set(unsaved.map(({ link }) => link.id))
     );
 
     if (unsaved.length === 0) {
       setBulkMessage(
-        "現在表示されているカードに未保存の画像はありません。"
+        "現在のページ以降に未保存のカードはありません。"
       );
-    } else {
-      setBulkMessage(
-        `未保存のカードを${unsaved.length}件選択しました。`
+      return;
+    }
+
+    const pageCounts = new Map<number, number>();
+
+    for (const { page } of unsaved) {
+      pageCounts.set(
+        page,
+        (pageCounts.get(page) ?? 0) + 1
       );
     }
+
+    const pageEntries = [...pageCounts.entries()];
+
+    const pageDetails = pageEntries
+      .slice(0, 4)
+      .map(
+        ([page, count]) =>
+          `${page}ページ目：${count}件`
+      )
+      .join("／");
+
+    const remainingPages =
+      pageEntries.length > 4
+        ? `／ほか${pageEntries.length - 4}ページ`
+        : "";
+
+    setBulkMessage(
+      `${currentPage}ページ目から未保存カードを` +
+        `${unsaved.length}件選択しました。` +
+        `（${pageDetails}${remainingPages}）`
+    );
   } catch (error) {
     setBulkMessage(
       `保存履歴の取得に失敗しました：${

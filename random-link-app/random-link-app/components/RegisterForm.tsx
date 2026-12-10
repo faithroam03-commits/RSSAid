@@ -12,6 +12,7 @@ import {
 import { getDisplayImageUrl } from "@/lib/display-image-url";
 import { downloadThumbnail } from "@/lib/download-thumbnail";
 import { useDownloadToast } from "@/components/DownloadToastProvider";
+import { saveThumbnailHistory } from "@/lib/thumbnail-history";
 
 export default function RegisterForm({
   genres,
@@ -42,7 +43,8 @@ export default function RegisterForm({
   const preDownloadRef = useRef<{
   url: string;
   id: number;
-} | null>(null);
+  savedFiles: Map<string, string>;
+  } | null>(null);
 const downloadRunningRef = useRef(false);
  const router = useRouter();
  const autoFetchStarted = useRef(false);
@@ -330,7 +332,7 @@ const reservedId =
     ? preDownloadRef.current.id
     : undefined;
 
-await insertClientLink({
+const insertedId = await insertClientLink({
   reservedId,
   url,
   title,
@@ -340,6 +342,32 @@ await insertClientLink({
   showInAll: showInAll ? 1 : 0,
   showInGenre: showInGenre ? 1 : 0,
 });
+
+const downloaded = preDownloadRef.current;
+
+if (
+  downloaded?.url === url &&
+  downloaded.id === insertedId
+) {
+  const savedFileName =
+    downloaded.savedFiles.get(thumbnailUrl);
+
+  if (savedFileName) {
+    try {
+      await saveThumbnailHistory(
+        insertedId,
+        savedFileName
+      );
+    } catch (error) {
+      console.error(
+        "画像保存履歴の記録に失敗しました:",
+        error
+      );
+    }
+  }
+}
+
+preDownloadRef.current = null;
 
 setMessage(`「${title}」を${finalGenre}に追加しました。`);
 
@@ -506,6 +534,7 @@ if (preDownloadRef.current?.url !== url) {
   preDownloadRef.current = {
     url,
     id: await reserveClientLinkId(),
+    savedFiles: new Map(),
   };
 }
 
@@ -522,6 +551,15 @@ if (preDownloadRef.current?.url !== url) {
       return;
     }
 
+if (
+  result.saveMethod === "folder" &&
+  preDownloadRef.current?.url === url
+) {
+  preDownloadRef.current.savedFiles.set(
+    thumbnailUrl,
+    result.fileName
+  );
+}
     if (result.saveMethod === "folder") {
       showToast("success", "画像を保存しました");
     } else {
