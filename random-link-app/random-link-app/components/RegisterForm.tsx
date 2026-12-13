@@ -45,6 +45,8 @@ export default function RegisterForm({
   id: number;
   savedFiles: Map<string, string>;
   } | null>(null);
+const pendingDownloadRef =
+  useRef<Promise<void> | null>(null);
 const downloadRunningRef = useRef(false);
  const router = useRouter();
  const autoFetchStarted = useRef(false);
@@ -327,6 +329,14 @@ if (!safetyResult?.safe) {
     finalGenre = name;
   }
 
+// 画像保存中なら完了を待ってからカードを登録する。
+// 画像保存に失敗してもURL登録は続行する。
+const pendingDownload = pendingDownloadRef.current;
+
+if (pendingDownload) {
+  await pendingDownload;
+}
+
 const reservedId =
   preDownloadRef.current?.url === url
     ? preDownloadRef.current.id
@@ -521,8 +531,17 @@ onClick={async () => {
     return;
   }
 
-  downloadRunningRef.current = true;
-  showToast("loading", "画像を保存中…");
+downloadRunningRef.current = true;
+
+let finishDownload: () => void = () => {};
+
+const pendingDownload = new Promise<void>((resolve) => {
+  finishDownload = resolve;
+});
+
+pendingDownloadRef.current = pendingDownload;
+
+showToast("loading", "画像を保存中…");
 
   try {
 const candidateNumber = Math.max(
@@ -569,7 +588,13 @@ if (
     console.error("画像保存中のエラー:", error);
     showToast("error", "画像を保存できませんでした");
   } finally {
-    downloadRunningRef.current = false;
+  downloadRunningRef.current = false;
+
+  if (pendingDownloadRef.current === pendingDownload) {
+    pendingDownloadRef.current = null;
+  }
+
+  finishDownload();
   }
 }}
         style={{

@@ -310,6 +310,8 @@ const preDownloadIdsRef = useRef<
 
 const downloadRunningNumbersRef =
   useRef<Set<number>>(new Set());
+const pendingDownloadsRef =
+  useRef<Map<number, Promise<void>>>(new Map());
 const { showToast } = useDownloadToast();
 
     async function handleThumbnailFile(
@@ -794,7 +796,16 @@ async function saveCheckedItems(
         )
       );
 
-      try {
+try {
+// このカードの画像保存が進行中なら完了を待つ。
+// 保存失敗時もカード登録自体は続行する。
+const pendingDownload =
+  pendingDownloadsRef.current.get(item.number);
+
+if (pendingDownload) {
+  await pendingDownload;
+}
+
 const preDownload =
   preDownloadIdsRef.current.get(item.number);
 
@@ -1445,9 +1456,20 @@ onClick={async () => {
     return;
   }
 
-  downloadRunningNumbersRef.current.add(item.number);
+downloadRunningNumbersRef.current.add(item.number);
 
-  showToast("loading", `No.${item.number}の画像を保存中…`);
+let finishDownload: () => void = () => {};
+
+const pendingDownload = new Promise<void>((resolve) => {
+  finishDownload = resolve;
+});
+
+pendingDownloadsRef.current.set(
+  item.number,
+  pendingDownload
+);
+
+showToast("loading", `No.${item.number}の画像を保存中…`);
 
   try {
 const candidateNumber = Math.max(
@@ -1521,7 +1543,16 @@ if (
       `No.${item.number}の画像を保存できませんでした`
     );
   } finally {
-    downloadRunningNumbersRef.current.delete(item.number);
+  downloadRunningNumbersRef.current.delete(item.number);
+
+  if (
+    pendingDownloadsRef.current.get(item.number) ===
+    pendingDownload
+  ) {
+    pendingDownloadsRef.current.delete(item.number);
+  }
+
+  finishDownload();
   }
 }}
             style={{

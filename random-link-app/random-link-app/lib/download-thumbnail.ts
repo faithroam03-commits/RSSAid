@@ -104,11 +104,21 @@ const response = await fetch(fetchUrl);
       throw new Error(`画像取得に失敗しました（${response.status}）。`);
     }
 
-    const blob = await response.blob();
+const blob = await response.blob();
 
-    if (!blob.type.toLowerCase().startsWith("image/")) {
-      throw new Error("取得したファイルが画像ではありません。");
-    }
+errorStage = "画像データの確認";
+
+if (blob.size === 0) {
+  throw new Error(
+    "取得した画像データが0バイトです。"
+  );
+}
+
+if (!blob.type.toLowerCase().startsWith("image/")) {
+  throw new Error(
+    "取得したファイルが画像ではありません。"
+  );
+}
 
 errorStage = "保存先へのファイル書き込み";
 
@@ -157,20 +167,58 @@ if (targetFolder) {
     }
   }
 
-  const fileHandle = await targetFolder.getFileHandle(
-    fileName,
-    { create: true }
-  );
+const fileHandle = await targetFolder.getFileHandle(
+  fileName,
+  { create: true }
+);
 
-  const writable = await fileHandle.createWritable();
+let writable: FileSystemWritableFileStream | null = null;
+let writingClosed = false;
+let shouldDelete = true;
 
-  try {
-    await writable.write(blob);
-    await writable.close();
-  } catch (error) {
-    await writable.abort().catch(() => {});
-    throw error;
+try {
+  writable = await fileHandle.createWritable();
+
+  await writable.write(blob);
+  await writable.close();
+
+  writingClosed = true;
+  shouldDelete = false;
+
+  // 書き込み後のファイルサイズを確認する。
+  const savedFile = await fileHandle.getFile();
+
+  if (savedFile.size !== blob.size) {
+    shouldDelete = true;
+
+    throw new Error(
+      `保存後のファイルサイズが一致しません。` +
+      `（取得：${blob.size}バイト、` +
+      `保存：${savedFile.size}バイト）`
+    );
   }
+} catch (error) {
+  // 書き込み途中なら中断する。
+  if (!writingClosed && writable) {
+    await writable.abort().catch(() => {});
+  }
+
+  // 今回作成した不完全ファイルを削除する。
+  // 保存完了後の読み取りエラーだけなら削除しない。
+  if (shouldDelete) {
+    try {
+      await targetFolder.removeEntry(fileName);
+    } catch (deleteError) {
+      console.warn(
+        "不完全な画像ファイルを削除できませんでした:",
+        fileName,
+        deleteError
+      );
+    }
+  }
+
+  throw error;
+}
 
 return {
   ok: true,
