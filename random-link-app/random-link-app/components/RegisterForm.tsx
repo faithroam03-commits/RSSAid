@@ -13,6 +13,7 @@ import { getDisplayImageUrl } from "@/lib/display-image-url";
 import { downloadThumbnail } from "@/lib/download-thumbnail";
 import { useDownloadToast } from "@/components/DownloadToastProvider";
 import { saveThumbnailHistory } from "@/lib/thumbnail-history";
+import { getDownloadFolder } from "@/lib/download-folder";
 
 export default function RegisterForm({
   genres,
@@ -374,6 +375,79 @@ if (
         error
       );
     }
+  }
+}
+
+// 手動保存済みの画像は自動保存で重複させない。
+const alreadySaved =
+  downloaded?.url === url &&
+  downloaded.id === insertedId &&
+  downloaded.savedFiles.has(thumbnailUrl);
+
+// 設定がONの場合のみ自動保存する。
+const autoDownloadEnabled =
+  localStorage.getItem(
+    "randomLinkAutoThumbnailDownload"
+  ) === "true";
+
+if (
+  autoDownloadEnabled &&
+  thumbnailUrl.trim() &&
+  !alreadySaved
+) {
+  try {
+    const folder = await getDownloadFolder();
+
+    if (folder) {
+      const candidateNumber = Math.max(
+        1,
+        candidates.findIndex(
+          (candidate) => candidate === thumbnailUrl
+        ) + 1
+      );
+
+      const result = await downloadThumbnail(
+        getDisplayImageUrl(thumbnailUrl),
+        title || "thumbnail",
+        insertedId,
+        candidateNumber
+      );
+
+      if (result.ok && result.saveMethod === "folder") {
+        try {
+          await saveThumbnailHistory(
+            insertedId,
+            result.fileName
+          );
+
+          showToast(
+            "success",
+            "サムネイルを自動保存しました"
+          );
+        } catch (error) {
+          console.error(
+            "自動保存履歴の記録に失敗しました:",
+            error
+          );
+        }
+      } else {
+        console.warn(
+          "サムネイルの自動保存に失敗しました:",
+          result.ok
+            ? "フォルダに保存されませんでした"
+            : result.error
+        );
+      }
+    } else {
+      console.info(
+        "保存先フォルダが未設定のため自動保存をスキップしました。"
+      );
+    }
+  } catch (error) {
+    console.error(
+      "サムネイルの自動保存でエラーが発生しました:",
+      error
+    );
   }
 }
 

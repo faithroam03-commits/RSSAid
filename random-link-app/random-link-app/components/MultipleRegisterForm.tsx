@@ -10,6 +10,7 @@ import { downloadThumbnail } from "@/lib/download-thumbnail";
 import { useDownloadToast } from "@/components/DownloadToastProvider";
 import { getDisplayImageUrl } from "@/lib/display-image-url";
 import { saveThumbnailHistory } from "@/lib/thumbnail-history";
+import { getDownloadFolder } from "@/lib/download-folder";
 
 type Props = {
   genres: string[];
@@ -774,13 +775,35 @@ async function handleConfirmExclude() {
 async function saveCheckedItems(
   checkedItems: UrlItem[]
 ) {
-  const targets = checkedItems.filter(isSaveCandidate);
+const targets = checkedItems.filter(isSaveCandidate);
 
-  if (targets.length === 0) {
-    return;
+if (targets.length === 0) {
+  return;
+}
+
+// 登録開始時点の自動保存設定を取得する。
+const autoDownloadEnabled =
+  localStorage.getItem(
+    "randomLinkAutoThumbnailDownload"
+  ) === "true";
+
+// 保存先が未設定なら自動保存を行わない。
+// 手動ダウンロードは従来どおり利用できる。
+let autoDownloadFolderEnabled = false;
+
+if (autoDownloadEnabled) {
+  try {
+    autoDownloadFolderEnabled =
+      (await getDownloadFolder()) !== null;
+  } catch (error) {
+    console.error(
+      "自動保存先フォルダの取得に失敗しました:",
+      error
+    );
   }
+}
 
-  setIsSaving(true);
+setIsSaving(true);
   setSaveProgress(0);
   setSaveTotal(targets.length);
 
@@ -823,28 +846,63 @@ const insertedId = await insertClientLink({
   showInGenre: item.showInGenre ? 1 : 0,
 });
 
-const downloaded =
+// 手動保存済みの同じ画像は重複ダウンロードしない。
+const autoDownloaded =
   preDownloadIdsRef.current.get(item.number);
 
-if (
-  downloaded?.url === item.value &&
-  downloaded.id === insertedId
-) {
-  const savedFileName =
-    downloaded.savedFiles.get(item.thumbnailUrl);
+const alreadySaved =
+  autoDownloaded?.url === item.value &&
+  autoDownloaded.id === insertedId &&
+  autoDownloaded.savedFiles.has(item.thumbnailUrl);
 
-  if (savedFileName) {
-    try {
-      await saveThumbnailHistory(
-        insertedId,
-        savedFileName
-      );
-    } catch (error) {
-      console.error(
-        `No.${item.number}の画像保存履歴の記録に失敗しました:`,
-        error
+// 自動保存はURL登録完了後に実行する。
+if (
+  autoDownloadEnabled &&
+  autoDownloadFolderEnabled &&
+  item.thumbnailUrl.trim() &&
+  !alreadySaved
+) {
+  try {
+    const candidateNumber = Math.max(
+      1,
+      item.candidates.findIndex(
+        (candidate) =>
+          candidate === item.thumbnailUrl
+      ) + 1
+    );
+
+    const result = await downloadThumbnail(
+      getDisplayImageUrl(item.thumbnailUrl),
+      item.title || "thumbnail",
+      insertedId,
+      candidateNumber
+    );
+
+    if (result.ok && result.saveMethod === "folder") {
+      try {
+        await saveThumbnailHistory(
+          insertedId,
+          result.fileName
+        );
+      } catch (error) {
+        console.error(
+          `No.${item.number}の自動保存履歴の記録に失敗しました:`,
+          error
+        );
+      }
+    } else {
+      console.warn(
+        `No.${item.number}の画像自動保存に失敗しました:`,
+        result.ok
+          ? "フォルダに保存されませんでした"
+          : result.error
       );
     }
+  } catch (error) {
+    console.error(
+      `No.${item.number}の画像自動保存エラー:`,
+      error
+    );
   }
 }
 

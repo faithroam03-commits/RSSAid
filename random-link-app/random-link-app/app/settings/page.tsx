@@ -13,6 +13,8 @@ import {
 } from "@/lib/thumbnail-history";
 
 const STORAGE_KEY = "randomLinkOpenBrowser";
+const AUTO_DOWNLOAD_KEY =
+  "randomLinkAutoThumbnailDownload";
 const TEXT_BACKGROUND_KEY = "randomLinkTextBackgroundColor";
 const TEXT_COLOR_KEY = "randomLinkTextColor";
 
@@ -57,6 +59,7 @@ const browserOptions = [
 
 export default function SettingsPage() {
   const [browser, setBrowser] = useState("default");
+  const [autoDownload, setAutoDownload] = useState(false);
   const [textBackgroundColor, setTextBackgroundColor] =
   useState("#eeeeee");
   const [textColor, setTextColor] = useState("#888888");
@@ -153,6 +156,22 @@ useEffect(() => {
 
     setLoaded(true);
   }, []);
+
+  // URL登録時の画像自動保存設定を復元
+useEffect(() => {
+  const saved = localStorage.getItem(AUTO_DOWNLOAD_KEY);
+
+  setAutoDownload(saved === "true");
+}, []);
+
+function changeAutoDownload(value: boolean) {
+  setAutoDownload(value);
+
+  localStorage.setItem(
+    AUTO_DOWNLOAD_KEY,
+    String(value)
+  );
+}
 
   // 保存先フォルダの復元
   useEffect(() => {
@@ -471,6 +490,103 @@ async function resetThumbnailHistory() {
   ブラウザ標準のダウンロード先に保存します。
 </p>
       </section>
+
+<section className="panel form">
+  <h2>画像の自動ダウンロード</h2>
+
+<label
+  style={{
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 16,
+    marginTop: 20,
+    cursor: "pointer",
+  }}
+>
+  <span
+    style={{
+      fontWeight: 700,
+      fontSize: 18,
+      lineHeight: 1.5,
+    }}
+  >
+    URL登録時に画像を自動保存する
+  </span>
+
+  <span
+    style={{
+      position: "relative",
+      display: "inline-flex",
+      alignItems: "center",
+      flexShrink: 0,
+    }}
+  >
+    <input
+      type="checkbox"
+      checked={autoDownload}
+      onChange={(e) =>
+      changeAutoDownload(e.target.checked)
+}
+      style={{
+        position: "absolute",
+        opacity: 0,
+        width: 1,
+        height: 1,
+        margin: 0,
+        pointerEvents: "none",
+      }}
+    />
+
+    <span
+      aria-hidden="true"
+      style={{
+        width: 64,
+        height: 36,
+        borderRadius: 9999,
+        background: autoDownload ? "#b8ece7" : "#d1d5db",
+        display: "inline-flex",
+        alignItems: "center",
+        padding: 4,
+        boxSizing: "border-box",
+        transition: "background 0.2s ease",
+      }}
+    >
+      <span
+        style={{
+          width: 28,
+          height: 28,
+          borderRadius: "50%",
+          background: autoDownload ? "#0b5c57" : "#ffffff",
+          color: autoDownload ? "#dff7f4" : "#6b7280",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          fontSize: 18,
+          fontWeight: 700,
+          transform: autoDownload
+            ? "translateX(28px)"
+            : "translateX(0)",
+          transition: "transform 0.2s ease, background 0.2s ease",
+          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.18)",
+        }}
+      >
+        {autoDownload ? "✓" : ""}
+      </span>
+    </span>
+  </span>
+</label>
+
+<p className="small">
+  ONにすると、URL登録時に選択中のサムネイル画像を
+  1枚だけ自動保存します。
+</p>
+
+<p className="small">
+  自動保存には保存先フォルダの設定が必要です。
+  画像を保存できない場合でも、URL登録は続行します。
+</p>
+</section>
 
 <section className="panel form">
   <h2>画像保存履歴の管理</h2>
