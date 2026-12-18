@@ -433,7 +433,7 @@ const urls = sharedImportData.links
         threatTypes: string[];
       }[] = [];
 
-      const URL_BATCH_SIZE = 100;
+      const URL_BATCH_SIZE = 10;
 
       for (let i = 0; i < urls.length; i += URL_BATCH_SIZE) {
         const batch = urls.slice(i, i + URL_BATCH_SIZE);
@@ -609,7 +609,7 @@ let thumbnailUnverifiableCount = 0;
 let contentUnverifiableCount = 0;
 
       if (contentItems.length > 0) {
-        const CONTENT_BATCH_SIZE = 30;
+        const CONTENT_BATCH_SIZE = 5;
 const MAX_CONTENT_BATCH_CHARS = 6_000_000;
 
 let i = 0;
@@ -882,32 +882,53 @@ const thumbnailItems = sharedImportData.links
   }));
 
 if (thumbnailItems.length > 0) {
-  const thumbnailRes = await fetch("/api/check-thumbnails", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      items: thumbnailItems,
-    }),
-  });
+  const THUMBNAIL_BATCH_SIZE = 3;
 
-  const thumbnailData = await thumbnailRes.json();
+  for (
+    let i = 0;
+    i < thumbnailItems.length;
+    i += THUMBNAIL_BATCH_SIZE
+  ) {
+    const batch = thumbnailItems.slice(
+      i,
+      i + THUMBNAIL_BATCH_SIZE
+    );
 
-  if (!thumbnailRes.ok) {
-    throw new Error(
-      thumbnailData.error ||
-        "サムネイル画像を確認できませんでした。",
+    const thumbnailRes = await fetch(
+      "/api/check-thumbnails",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          items: batch,
+        }),
+      }
+    );
+
+    const thumbnailData = await thumbnailRes.json();
+
+    if (!thumbnailRes.ok) {
+      throw new Error(
+        thumbnailData.error ||
+          "サムネイル画像を確認できませんでした。"
+      );
+    }
+
+    if (
+      !Array.isArray(thumbnailData.results) ||
+      thumbnailData.results.length !== batch.length
+    ) {
+      throw new Error(
+        "サムネイル画像の確認結果が不正です。"
+      );
+    }
+
+    thumbnailResults.push(
+      ...thumbnailData.results
     );
   }
-
-  if (!Array.isArray(thumbnailData.results)) {
-    throw new Error("サムネイル画像の確認結果が不正です。");
-  }
-
-thumbnailResults = thumbnailData.results;
-
-  thumbnailResults = thumbnailData.results;
 
 for (const item of thumbnailResults) {
   if (item.status !== "embedded") {
