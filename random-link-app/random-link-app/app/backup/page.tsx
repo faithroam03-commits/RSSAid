@@ -739,41 +739,100 @@ while (i < contentItems.length) {
     continue;
   }
 
-  const batch = contentItems.slice(i, end);
+   const batch = contentItems.slice(i, end);
+
+  let batchCompleted = false;
+
+  for (let attempt = 0; attempt <= 3; attempt++) {
+    setSharedImportProgress(
+      `画像安全性確認中：${i} / ${contentItems.length}件`
+    );
+
+    const contentRes = await fetch(
+      "/api/check-content",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          items: batch,
+        }),
+      }
+    );
+
+    const contentData = await contentRes.json();
+
+    if (!contentRes.ok) {
+      const errorMessage =
+        typeof contentData.error === "string"
+          ? contentData.error
+          : "コンテンツの安全性を確認できませんでした。";
+
+      const isRateLimited =
+        contentRes.status === 429 ||
+        /\b429\b/.test(errorMessage) ||
+        errorMessage.includes("確認が集中");
+
+      if (isRateLimited && attempt < 3) {
+        const waitSeconds = (attempt + 1) * 30;
+
+        setSharedImportProgress(
+          `画像検査の制限に達しました。` +
+            `${waitSeconds}秒後に再試行します。` +
+            `（確認済み：${i} / ${contentItems.length}件）`
+        );
+
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, waitSeconds * 1000)
+        );
+
+        continue;
+      }
+
+      throw new Error(errorMessage);
+    }
+
+    if (
+      !Array.isArray(contentData.results) ||
+      contentData.results.length !== batch.length
+    ) {
+      throw new Error(
+        "コンテンツの安全性確認結果が不正です。"
+      );
+    }
+
+    contentResults.push(...contentData.results);
+
+    r18Count += contentData.r18Count ?? 0;
+    violenceCount += contentData.violenceCount ?? 0;
+    bugCount += contentData.bugCount ?? 0;
+    contentUnverifiableCount +=
+      contentData.unverifiableCount ?? 0;
+
+    batchCompleted = true;
+    break;
+  }
+
+  if (!batchCompleted) {
+    throw new Error(
+      "画像の安全性確認を完了できませんでした。"
+    );
+  }
+
   i = end;
 
-          const contentRes = await fetch("/api/check-content", {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              items: batch,
-            }),
-          });
+  setSharedImportProgress(
+    `画像安全性確認中：${i} / ${contentItems.length}件`
+  );
 
-          const contentData = await contentRes.json();
-
-          if (!contentRes.ok) {
-            throw new Error(
-              contentData.error ||
-                "コンテンツの安全性を確認できませんでした。",
-            );
-          }
-
-          if (!Array.isArray(contentData.results)) {
-            throw new Error(
-              "コンテンツの安全性確認結果が不正です。",
-            );
-          }
-
-          contentResults.push(...contentData.results);
-
-          r18Count += contentData.r18Count ?? 0;
-          violenceCount += contentData.violenceCount ?? 0;
-          bugCount += contentData.bugCount ?? 0;
-          contentUnverifiableCount +=
-            contentData.unverifiableCount ?? 0;
+  // 60秒間3回の制限に余裕を持たせる。
+  // 最終バッチの後は待機しない。
+  if (i < contentItems.length) {
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, 25000)
+    );
+  }
         }
       }
 
