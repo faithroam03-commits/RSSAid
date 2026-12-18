@@ -43,6 +43,8 @@ const [sharedImportError, setSharedImportError] =
 
   const [sharedImportResult, setSharedImportResult] = useState("");
 const [sharedImporting, setSharedImporting] = useState(false);
+const [sharedImportProgress, setSharedImportProgress] =
+  useState("");
 
 type SharedContentCheckResult = {
   id: number;
@@ -215,6 +217,20 @@ setImportResult(
   }
 
   const data = await exportClientGenre(shareGenre);
+
+if (data.links.length >= 50) {
+  const confirmed = window.confirm(
+    `共有ジャンル「${shareGenre}」には` +
+      `${data.links.length}件のカードがあります。\n\n` +
+      "JSONファイルの作成や保存に時間がかかる場合があります。\n" +
+      "処理中は画面を閉じないでください。\n\n" +
+      "書き出しを続けますか？"
+  );
+
+  if (!confirmed) {
+    return;
+  }
+}
 
   const json = JSON.stringify(data, null, 2);
   const blob = new Blob([json], {
@@ -413,11 +429,25 @@ async function runSharedImport(skipFirstWarning = false) {
     }
   }
 
-    setSharedImporting(true);
-    setSharedImportError("");
-    setSharedImportResult("");
+  if (sharedImportData.links.length >= 50) {
+    const confirmed = window.confirm(
+      `${sharedImportData.links.length}件のカードを取り込みます。\n\n` +
+        "URLや画像の安全性確認に時間がかかる場合があります。\n" +
+        "処理中は画面を閉じないでください。\n\n" +
+        "取り込みを開始しますか？"
+    );
 
-    try {
+    if (!confirmed) {
+      return;
+    }
+  }
+
+  setSharedImporting(true);
+  setSharedImportError("");
+  setSharedImportResult("");
+  setSharedImportProgress("URL安全性確認を開始しています…");
+
+  try {
 const urls = sharedImportData.links
   .map((link) => link.url)
   .filter(
@@ -438,28 +468,92 @@ const urls = sharedImportData.links
       for (let i = 0; i < urls.length; i += URL_BATCH_SIZE) {
         const batch = urls.slice(i, i + URL_BATCH_SIZE);
 
-        const res = await fetch("/api/check-urls", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ urls: batch }),
-        });
+        let batchCompleted = false;
 
-        const data = await res.json();
+        for (let attempt = 0; attempt <= 3; attempt++) {
+          setSharedImportProgress(
+            `URL安全性確認中：${i} / ${urls.length}件`
+          );
 
-        if (!res.ok) {
+          const res = await fetch("/api/check-urls", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ urls: batch }),
+          });
+
+          const data = await res.json();
+
+          if (!res.ok) {
+            const errorMessage =
+              typeof data.error === "string"
+                ? data.error
+                : "URLの安全性を確認できませんでした。";
+
+            const isRateLimited =
+              res.status === 429 ||
+              /\b429\b/.test(errorMessage) ||
+              errorMessage.includes("確認が集中");
+
+            if (isRateLimited && attempt < 3) {
+              const waitSeconds = (attempt + 1) * 30;
+
+              setSharedImportProgress(
+                `Web Riskの制限に達しました。` +
+                  `${waitSeconds}秒後に再試行します。` +
+                  `（確認済み：${i} / ${urls.length}件）`
+              );
+
+              await new Promise<void>((resolve) =>
+                setTimeout(resolve, waitSeconds * 1000)
+              );
+
+              continue;
+            }
+
+            throw new Error(errorMessage);
+          }
+
+          if (
+            !Array.isArray(data.results) ||
+            data.results.length !== batch.length
+          ) {
+            throw new Error(
+              "URLの安全性確認結果が不正です。"
+            );
+          }
+
+          urlCheckResults.push(...data.results);
+
+          setSharedImportProgress(
+            `URL安全性確認中：` +
+              `${Math.min(i + batch.length, urls.length)} / ` +
+              `${urls.length}件`
+          );
+
+          batchCompleted = true;
+          break;
+        }
+
+        if (!batchCompleted) {
           throw new Error(
-            data.error || "URLの安全性を確認できませんでした。",
+            "URLの安全性確認を完了できませんでした。"
           );
         }
 
-        if (!Array.isArray(data.results)) {
-          throw new Error("URLの安全性確認結果が不正です。");
-        }
-
-        urlCheckResults.push(...data.results);
+// Web Riskの毎分リクエスト上限を避けるため、
+// 次のバッチまで待機する。
+if (i + URL_BATCH_SIZE < urls.length) {
+  await new Promise<void>((resolve) =>
+    setTimeout(resolve, 15000)
+  );
+}
       }
+
+      setSharedImportProgress(
+        "URL安全性確認が完了しました。画像の検査中…"
+      );
 
       const safeUrls = urlCheckResults
         .filter((result) => result.safe)
@@ -930,6 +1024,10 @@ if (thumbnailItems.length > 0) {
     );
   }
 
+setSharedImportProgress(
+  "安全性検査の結果を確認しています…"
+);
+
 for (const item of thumbnailResults) {
   if (item.status !== "embedded") {
     continue;
@@ -1060,6 +1158,7 @@ setSharedImportResult(
       );
     } finally {
       setSharedImporting(false);
+      setSharedImportProgress("");
     }
   }
 
@@ -1396,6 +1495,17 @@ if (
           ? "安全性を確認して取り込み中..."
           : "取り込みを実行"}
       </button>
+
+      {sharedImporting && sharedImportProgress && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="small"
+          style={{ marginTop: 12 }}
+        >
+          {sharedImportProgress}
+        </p>
+      )}
 
       {showSharedImportWarning && (
   <div
