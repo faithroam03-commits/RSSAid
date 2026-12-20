@@ -16,6 +16,34 @@ import { useEffect, useState } from "react";
 import { compareImages } from "@/lib/compare-images";
 import { extractGifCheckFrames } from "@/lib/extract-gif-check-frames";
 
+import {
+  hashSharedImportFile,
+  createSharedImportCheckpoint,
+  loadSharedImportCheckpoint,
+  saveSharedImportCheckpoint,
+  clearSharedImportCheckpoint,
+} from "@/lib/shared-import-checkpoint";
+
+async function readCheckApiResponse(
+  response: Response,
+  checkName: string
+) {
+  const text = await response.text();
+
+  let data;
+
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(
+      `${checkName}でサーバーから不正な応答を受信しました。` +
+      `（HTTP ${response.status}）`
+    );
+  }
+
+  return data;
+}
+
 export default function BackupPage() {
 
   const [backupTab, setBackupTab] =
@@ -448,6 +476,16 @@ async function runSharedImport(skipFirstWarning = false) {
   setSharedImportProgress("URL安全性確認を開始しています…");
 
   try {
+    // JSONの内容から識別情報を作成する。
+    const fileHash = await hashSharedImportFile(
+      JSON.stringify(sharedImportData)
+    );
+
+    // 24時間以内の検査結果があれば復元する。
+    const checkpoint =
+      (await loadSharedImportCheckpoint(fileHash)) ??
+      createSharedImportCheckpoint(fileHash);
+
 const urls = sharedImportData.links
   .map((link) => link.url)
   .filter(
@@ -465,7 +503,54 @@ const urls = sharedImportData.links
 
       const URL_BATCH_SIZE = 10;
 
-      for (let i = 0; i < urls.length; i += URL_BATCH_SIZE) {
+      // 保存済み結果は、先頭から連続しており、
+      // URLと判定内容が正しい場合のみ再利用する。
+      const cachedUrls = checkpoint.urlResults;
+
+      const cacheIsValid =
+        cachedUrls.length <= urls.length &&
+        (
+          cachedUrls.length % URL_BATCH_SIZE === 0 ||
+          cachedUrls.length === urls.length
+        );
+
+      const cacheMatches =
+        cacheIsValid &&
+        cachedUrls.every(
+          (result, index) =>
+            result.url === urls[index] &&
+            typeof result.safe === "boolean" &&
+            Array.isArray(result.threatTypes) &&
+            result.threatTypes.every(
+              (threat) => typeof threat === "string"
+            )
+        );
+
+      if (cacheMatches) {
+        urlCheckResults.push(...cachedUrls);
+      } else {
+        // 不整合がある場合は検査結果を破棄する。
+        checkpoint.urlResults = [];
+        checkpoint.contentResults = [];
+        checkpoint.thumbnailResults = [];
+
+        await saveSharedImportCheckpoint(checkpoint);
+      }
+
+      const startUrlIndex = urlCheckResults.length;
+
+      if (startUrlIndex > 0) {
+        setSharedImportProgress(
+          `前回のURL検査結果${startUrlIndex}件を復元しました。`
+        );
+      }
+
+for (
+  let i = startUrlIndex;
+  i < urls.length;
+  i += URL_BATCH_SIZE
+) {
+
         const batch = urls.slice(i, i + URL_BATCH_SIZE);
 
         let batchCompleted = false;
@@ -483,7 +568,10 @@ const urls = sharedImportData.links
             body: JSON.stringify({ urls: batch }),
           });
 
-          const data = await res.json();
+  const data = await readCheckApiResponse(
+  res,
+  "URL安全性確認"
+);
 
           if (!res.ok) {
             const errorMessage =
@@ -524,9 +612,41 @@ const urls = sharedImportData.links
             );
           }
 
-          urlCheckResults.push(...data.results);
+          const checkedUrlResults =
+            data.results as {
+              url: string;
+              safe: boolean;
+              threatTypes: string[];
+            }[];
 
-          setSharedImportProgress(
+          const validUrlResults =
+            checkedUrlResults.every(
+              (result, index) =>
+                result !== null &&
+                typeof result === "object" &&
+                result.url === batch[index] &&
+                typeof result.safe === "boolean" &&
+                Array.isArray(result.threatTypes) &&
+                result.threatTypes.every(
+                  (threat) =>
+                    typeof threat === "string"
+                )
+            );
+
+          if (!validUrlResults) {
+            throw new Error(
+              "URLの安全性確認結果が入力URLと一致しません。"
+            );
+          }
+
+          urlCheckResults.push(...checkedUrlResults);
+
+// 完了したバッチの結果をIndexedDBに保存。
+checkpoint.urlResults = [...urlCheckResults];
+
+await saveSharedImportCheckpoint(checkpoint);
+
+setSharedImportProgress(
             `URL安全性確認中：` +
               `${Math.min(i + batch.length, urls.length)} / ` +
               `${urls.length}件`
@@ -695,6 +815,29 @@ const contentItems = sharedImportData.links.flatMap(
 let contentResults: SharedContentCheckResult[] = [];
 let thumbnailResults: SharedThumbnailCheckResult[] = [];
 
+// 前回の画像検査結果をカード番号で参照する。
+// JSONファイルの一致と24時間の期限は
+// checkpoint読み込み時に確認済み。
+const cachedContentById =
+  new Map<number, SharedContentCheckResult>();
+
+for (const result of checkpoint.contentResults) {
+  if (
+    typeof result?.id !== "number" ||
+    !Number.isInteger(result.id) ||
+    result.id < 0 ||
+    result.id >= sharedImportData.links.length ||
+    typeof result.r18 !== "boolean" ||
+    typeof result.violent !== "boolean" ||
+    typeof result.bug !== "boolean" ||
+    typeof result.unverifiable !== "boolean"
+  ) {
+    continue;
+  }
+
+  cachedContentById.set(result.id, result);
+}
+
 let r18Count = 0;
 let violenceCount = 0;
 let bugCount = 0;
@@ -739,9 +882,49 @@ while (i < contentItems.length) {
     continue;
   }
 
-   const batch = contentItems.slice(i, end);
+  const batch = contentItems.slice(i, end);
 
-  let batchCompleted = false;
+// バッチ内の全画像に有効な検査結果がある場合、
+// APIを呼ばずに保存済み結果を再利用する。
+const cachedBatch = batch.map(
+  (item) => cachedContentById.get(item.id)
+);
+
+if (
+  cachedBatch.every(
+    (result): result is SharedContentCheckResult =>
+      result !== undefined
+  )
+) {
+  contentResults.push(...cachedBatch);
+
+  r18Count += cachedBatch.filter(
+    (result) => result.r18
+  ).length;
+
+  violenceCount += cachedBatch.filter(
+    (result) => result.violent
+  ).length;
+
+  bugCount += cachedBatch.filter(
+    (result) => result.bug
+  ).length;
+
+  contentUnverifiableCount += cachedBatch.filter(
+    (result) => result.unverifiable
+  ).length;
+
+  i = end;
+
+  setSharedImportProgress(
+    `保存済み画像検査を復元：` +
+      `${i} / ${contentItems.length}件`
+  );
+
+  continue;
+}
+
+let batchCompleted = false;
 
   for (let attempt = 0; attempt <= 3; attempt++) {
     setSharedImportProgress(
@@ -761,7 +944,10 @@ while (i < contentItems.length) {
       }
     );
 
-    const contentData = await contentRes.json();
+const contentData = await readCheckApiResponse(
+  contentRes,
+  "画像安全性確認"
+);
 
     if (!contentRes.ok) {
       const errorMessage =
@@ -802,13 +988,72 @@ while (i < contentItems.length) {
       );
     }
 
-    contentResults.push(...contentData.results);
+    const checkedContentResults =
+      contentData.results as SharedContentCheckResult[];
 
-    r18Count += contentData.r18Count ?? 0;
-    violenceCount += contentData.violenceCount ?? 0;
-    bugCount += contentData.bugCount ?? 0;
-    contentUnverifiableCount +=
-      contentData.unverifiableCount ?? 0;
+    const validContentResults =
+      checkedContentResults.every(
+        (result) =>
+          result !== null &&
+          typeof result === "object" &&
+          typeof result.id === "number" &&
+          Number.isInteger(result.id) &&
+          typeof result.r18 === "boolean" &&
+          typeof result.violent === "boolean" &&
+          typeof result.bug === "boolean" &&
+          typeof result.unverifiable === "boolean"
+      );
+
+    if (!validContentResults) {
+      throw new Error(
+        "画像安全性確認結果の形式が不正です。"
+      );
+    }
+
+    const receivedContentIds = new Set(
+      checkedContentResults.map((result) => result.id)
+    );
+
+    if (
+      receivedContentIds.size !== batch.length ||
+      batch.some(
+        (item) => !receivedContentIds.has(item.id)
+      )
+    ) {
+      throw new Error(
+        "画像安全性確認結果のカード番号が一致しません。"
+      );
+    }
+
+    contentResults.push(...checkedContentResults);
+
+// 正常に完了した画像検査結果を保存する。
+for (const result of checkedContentResults) {
+  cachedContentById.set(result.id, result);
+}
+
+checkpoint.contentResults = [
+  ...cachedContentById.values(),
+];
+
+await saveSharedImportCheckpoint(checkpoint);
+
+r18Count += checkedContentResults.filter(
+  (result) => result.r18
+).length;
+
+violenceCount += checkedContentResults.filter(
+  (result) => result.violent
+).length;
+
+bugCount += checkedContentResults.filter(
+  (result) => result.bug
+).length;
+
+contentUnverifiableCount +=
+  checkedContentResults.filter(
+    (result) => result.unverifiable
+  ).length;
 
     batchCompleted = true;
     break;
@@ -1037,6 +1282,39 @@ const thumbnailItems = sharedImportData.links
 if (thumbnailItems.length > 0) {
   const THUMBNAIL_BATCH_SIZE = 3;
 
+  // 保存済みのサムネイル照合結果を復元する。
+  const cachedThumbnailById =
+    new Map<number, SharedThumbnailCheckResult>();
+
+  const validThumbnailIds = new Set(
+    thumbnailItems.map((item) => item.id)
+  );
+
+  for (const result of checkpoint.thumbnailResults) {
+    if (
+      !validThumbnailIds.has(result?.id) ||
+      ![
+        "matched",
+        "not_found",
+        "unverifiable",
+        "embedded",
+      ].includes(result.status) ||
+      (
+        result.status === "embedded" &&
+        (
+          !Array.isArray(result.candidates) ||
+          !result.candidates.every(
+            (candidate) => typeof candidate === "string"
+          )
+        )
+      )
+    ) {
+      continue;
+    }
+
+    cachedThumbnailById.set(result.id, result);
+  }
+
   for (
     let i = 0;
     i < thumbnailItems.length;
@@ -1045,6 +1323,31 @@ if (thumbnailItems.length > 0) {
     const batch = thumbnailItems.slice(
       i,
       i + THUMBNAIL_BATCH_SIZE
+    );
+
+    const cachedBatch = batch.map(
+      (item) => cachedThumbnailById.get(item.id)
+    );
+
+    if (
+      cachedBatch.every(
+        (result): result is SharedThumbnailCheckResult =>
+          result !== undefined
+      )
+    ) {
+      thumbnailResults.push(...cachedBatch);
+
+      setSharedImportProgress(
+        `保存済みサムネイル検査を復元：` +
+          `${Math.min(i + batch.length, thumbnailItems.length)} / ` +
+          `${thumbnailItems.length}件`
+      );
+
+      continue;
+    }
+
+    setSharedImportProgress(
+      `サムネイル確認中：${i} / ${thumbnailItems.length}件`
     );
 
     const thumbnailRes = await fetch(
@@ -1060,7 +1363,10 @@ if (thumbnailItems.length > 0) {
       }
     );
 
-    const thumbnailData = await thumbnailRes.json();
+const thumbnailData = await readCheckApiResponse(
+  thumbnailRes,
+  "サムネイル確認"
+);
 
     if (!thumbnailRes.ok) {
       throw new Error(
@@ -1078,8 +1384,65 @@ if (thumbnailItems.length > 0) {
       );
     }
 
-    thumbnailResults.push(
-      ...thumbnailData.results
+    const receivedResults =
+      thumbnailData.results as SharedThumbnailCheckResult[];
+
+    // 結果が要求したカード番号と一致することを確認。
+    const receivedIds = new Set(
+      receivedResults.map((result) => result.id)
+    );
+
+  const validStatuses = new Set([
+  "matched",
+  "not_found",
+  "unverifiable",
+  "embedded",
+]);
+
+const validResults = receivedResults.every(
+  (result) =>
+    result !== null &&
+    typeof result === "object" &&
+    typeof result.id === "number" &&
+    validStatuses.has(result.status) &&
+    (
+      result.status !== "embedded" ||
+      (
+        Array.isArray(result.candidates) &&
+        result.candidates.every(
+          (candidate) => typeof candidate === "string"
+        )
+      )
+    )
+);
+
+if (
+  !validResults ||
+  receivedIds.size !== batch.length ||
+  batch.some((item) => !receivedIds.has(item.id))
+) {
+  throw new Error(
+    "サムネイル確認結果の内容が不正です。"
+  );
+}
+
+    thumbnailResults.push(...receivedResults);
+
+    // 正常に完了したバッチだけ保存する。
+    for (const result of receivedResults) {
+      cachedThumbnailById.set(result.id, result);
+    }
+
+    checkpoint.thumbnailResults = [
+      ...cachedThumbnailById.values(),
+    ];
+
+    await saveSharedImportCheckpoint(checkpoint);
+
+    setSharedImportProgress(
+      `サムネイル確認中：` +
+        `${Math.min(i + batch.length, thumbnailItems.length)} / ` +
+        `${thumbnailItems.length}件`
     );
   }
 
@@ -1182,6 +1545,17 @@ const result = await importClientSharedGenre(
   [],
   approvedMediaIndexes
 );
+
+// カード登録が成功したら検査結果を削除する。
+// 削除失敗だけで登録成功を取り消さない。
+try {
+  await clearSharedImportCheckpoint(fileHash);
+} catch (error) {
+  console.error(
+    "共有ジャンル検査履歴の削除に失敗しました:",
+    error
+  );
+}
 
 const skippedCount =
   sharedImportData.links.length - result.addedLinks;
@@ -1290,6 +1664,19 @@ const result = await importClientSharedGenre(
   approvedMediaIndexes
 );
 
+// 警告確認後の取り込み成功時も検査履歴を削除。
+try {
+  const fileHash = await hashSharedImportFile(
+    JSON.stringify(sharedImportData)
+  );
+
+  await clearSharedImportCheckpoint(fileHash);
+} catch (error) {
+  console.error(
+    "共有ジャンル検査履歴の削除に失敗しました:",
+    error
+  );
+}
 const skippedCount =
   sharedImportData.links.length - result.addedLinks;
 
