@@ -349,6 +349,8 @@ const backup: ClientBackupData = {
   event: React.ChangeEvent<HTMLInputElement>
 ) {
   setSharedImportError("");
+  setSharedImportResult("");
+  setSharedImportProgress("");
   setSharedImportData(null);
   setSharedImportGenreName("");
 
@@ -375,6 +377,39 @@ if (
 
     setSharedImportData(data);
     setSharedImportGenreName(data.genreName.trim());
+
+    // 選択ファイルに対応する検査履歴を読み取り専用で確認
+    try {
+      const fileHash = await hashSharedImportFile(
+        JSON.stringify(data)
+      );
+
+      const checkpoint =
+        await loadSharedImportCheckpoint(fileHash);
+
+      if (checkpoint) {
+        setSharedImportResult(
+          "保存済み検査履歴：" +
+          `URL ${checkpoint.urlResults.length}件 / ` +
+          `画像 ${checkpoint.contentResults.length}件 / ` +
+          `サムネイル ${checkpoint.thumbnailResults.length}件`
+        );
+      } else {
+        setSharedImportResult(
+          "保存済み検査履歴はありません。" +
+          "（未保存または有効期限切れ）"
+        );
+      }
+    } catch (error) {
+      console.error(
+        "共有ジャンル検査履歴の読み込み失敗:",
+        error
+      );
+
+      setSharedImportResult(
+        "保存済み検査履歴を確認できませんでした。"
+      );
+    }
   } catch {
     setSharedImportError(
       "共有ジャンルファイルを読み込めませんでした。"
