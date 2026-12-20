@@ -510,6 +510,8 @@ async function runSharedImport(skipFirstWarning = false) {
   setSharedImportResult("");
   setSharedImportProgress("URL安全性確認を開始しています…");
 
+  let sharedImportStage = "URL安全性確認";
+
   try {
     // JSONの内容から識別情報を作成する。
     const fileHash = await hashSharedImportFile(
@@ -885,6 +887,8 @@ let contentUnverifiableCount = 0;
 const MAX_CONTENT_BATCH_CHARS = 6_000_000;
 
 let i = 0;
+
+sharedImportStage = "画像安全性検査";
 
 while (i < contentItems.length) {
   let end = i;
@@ -1297,6 +1301,8 @@ if (sharedImportData.version === 2) {
   }
 }
 
+sharedImportStage = "サムネイル検査";
+
 const thumbnailItems = sharedImportData.links
   .map((link, index) => ({
     link,
@@ -1313,6 +1319,9 @@ const thumbnailItems = sharedImportData.links
     url: link.url,
     thumbnailUrl: link.thumbnail_url!.trim(),
   }));
+
+sharedImportStage =
+  `サムネイル検査（対象${thumbnailItems.length}件）`;
 
 if (thumbnailItems.length > 0) {
   const THUMBNAIL_BATCH_SIZE = 3;
@@ -1380,6 +1389,9 @@ if (thumbnailItems.length > 0) {
 
       continue;
     }
+
+    sharedImportStage =
+      `サムネイル検査（${i} / ${thumbnailItems.length}件）`;
 
     setSharedImportProgress(
       `サムネイル確認中：${i} / ${thumbnailItems.length}件`
@@ -1538,6 +1550,8 @@ if (
     );
   }
 
+sharedImportStage = "サムネイル画像照合";
+
 setSharedImportProgress(
   "安全性検査の結果を確認しています…"
 );
@@ -1577,6 +1591,8 @@ thumbnailNotFoundCount = thumbnailResults.filter(
     (item) => item.status === "unverifiable",
   ).length;
 }
+sharedImportStage = "安全性検査結果の集計";
+
 if (
   r18Count > 0 ||
   violenceCount > 0 ||
@@ -1630,6 +1646,8 @@ const approvedMediaIndexes =
       )
     : [];
 
+sharedImportStage = "カード登録";
+
 const result = await importClientSharedGenre(
   sharedImportData,
   targetGenre,
@@ -1676,10 +1694,18 @@ setSharedImportResult(
       setSharedImportData(null);
       setSharedImportGenreName("");
     } catch (e) {
-      setSharedImportError(
+      const message =
         e instanceof Error
           ? e.message
-          : "共有ジャンルの取り込みに失敗しました。",
+          : "共有ジャンルの取り込みに失敗しました。";
+
+      console.error(
+        `共有ジャンル取り込み失敗 [${sharedImportStage}]:`,
+        e
+      );
+
+      setSharedImportError(
+        `処理段階：${sharedImportStage}\n${message}`
       );
     } finally {
       setSharedImporting(false);
