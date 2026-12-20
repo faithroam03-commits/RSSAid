@@ -1350,28 +1350,85 @@ if (thumbnailItems.length > 0) {
       `サムネイル確認中：${i} / ${thumbnailItems.length}件`
     );
 
-    const thumbnailRes = await fetch(
-      "/api/check-thumbnails",
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          items: batch,
-        }),
+    let thumbnailData: {
+      results?: unknown;
+      error?: string;
+    } | null = null;
+
+    for (let attempt = 0; attempt <= 3; attempt++) {
+      let shouldRetry = false;
+      let failureMessage =
+        "サムネイル画像を確認できませんでした。";
+
+      try {
+        const thumbnailRes = await fetch(
+          "/api/check-thumbnails",
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              items: batch,
+            }),
+          }
+        );
+
+        // HTTP 503などでHTMLが返る場合も、
+        // 応答解析エラーを再試行の対象にする。
+        shouldRetry = [
+          429, 502, 503, 504,
+        ].includes(thumbnailRes.status);
+
+        const data = await readCheckApiResponse(
+          thumbnailRes,
+          "サムネイル確認"
+        );
+
+        if (!thumbnailRes.ok) {
+          failureMessage =
+            typeof data.error === "string"
+              ? data.error
+              : `サムネイル確認に失敗しました。` +
+                `（HTTP ${thumbnailRes.status}）`;
+
+          throw new Error(failureMessage);
+        }
+
+        thumbnailData = data;
+        break;
+      } catch (error) {
+        failureMessage =
+          error instanceof Error
+            ? error.message
+            : failureMessage;
+
+        // 通信エラーも一時的な障害として再試行。
+        const isTemporaryFailure =
+          shouldRetry ||
+          error instanceof TypeError;
+
+        if (!isTemporaryFailure || attempt >= 3) {
+          throw new Error(failureMessage);
+        }
+
+        const waitSeconds = 15 * (2 ** attempt);
+
+        setSharedImportProgress(
+          `サムネイル確認で一時的なエラーが発生。` +
+          `${waitSeconds}秒後に再試行します。` +
+          `（${i} / ${thumbnailItems.length}件）`
+        );
+
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, waitSeconds * 1000)
+        );
       }
-    );
+    }
 
-const thumbnailData = await readCheckApiResponse(
-  thumbnailRes,
-  "サムネイル確認"
-);
-
-    if (!thumbnailRes.ok) {
+    if (!thumbnailData) {
       throw new Error(
-        thumbnailData.error ||
-          "サムネイル画像を確認できませんでした。"
+        "サムネイル確認を完了できませんでした。"
       );
     }
 
