@@ -888,9 +888,244 @@ async function fetchXPostImages(
   }
 }
 
+function getPixivArtworkId(url: URL): string | null {
+  if (
+    !["pixiv.net", "www.pixiv.net"].includes(
+      url.hostname.toLowerCase(),
+    ) ||
+    url.port
+  ) {
+    return null;
+  }
+
+  const match = url.pathname.match(
+    /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?artworks\/([0-9]{1,20})\/?$/i,
+  );
+
+  return match?.[1] ?? null;
+}
+
+async function fetchPixivArtworkTitle(
+  artworkId: string,
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    TIMEOUT_MS,
+  );
+
+  try {
+    const embedUrl = new URL(
+      "https://embed.pixiv.net/oembed_iframe.php",
+    );
+
+    embedUrl.searchParams.set("type", "illust");
+    embedUrl.searchParams.set("id", artworkId);
+
+    const apiUrl = new URL(
+      "https://api.microlink.io",
+    );
+
+    apiUrl.searchParams.set("url", embedUrl.toString());
+    apiUrl.searchParams.set("data.artworkTitle.selector", "a.title");
+    apiUrl.searchParams.set("data.artworkTitle.attr", "text");
+
+    await assertSafeUrl(apiUrl.toString());
+
+    const res = await fetch(apiUrl, {
+      redirect: "manual",
+      signal: controller.signal,
+      headers: {
+        accept: "application/json",
+        "user-agent": "RandomLinkApp/0.1 (+personal bookmark preview)",
+      },
+    });
+
+    if (
+      !res.ok ||
+      !(res.headers.get("content-type") || "")
+        .toLowerCase()
+        .includes("application/json")
+    ) {
+      await res.body?.cancel();
+      return null;
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) return null;
+
+    const decoder = new TextDecoder();
+    let total = 0;
+    let text = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      total += value.byteLength;
+
+      if (total > 128_000) {
+        await reader.cancel();
+        return null;
+      }
+
+      text += decoder.decode(value, { stream: true });
+    }
+
+    text += decoder.decode();
+
+    const json = JSON.parse(text) as {
+      status?: unknown;
+      data?: {
+        artworkTitle?: unknown;
+      };
+    };
+
+    if (
+      json?.status !== "success" ||
+      typeof json.data?.artworkTitle !== "string"
+    ) {
+      return null;
+    }
+
+    const title = json.data.artworkTitle
+      .replace(/\s+/g, " ")
+      .trim();
+
+    return title ? title.slice(0, 300) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probePixivCatImage(
+  imageUrl: URL,
+  signal: AbortSignal,
+): Promise<{
+  isImage: boolean;
+  location: string | null;
+}> {
+  const res = await fetch(imageUrl, {
+    redirect: "manual",
+    signal,
+    headers: {
+      accept: "image/*",
+      "user-agent": "RandomLinkApp/0.1 (+personal bookmark preview)",
+    },
+  });
+
+  const contentType = (
+    res.headers.get("content-type") || ""
+  ).split(";")[0].trim().toLowerCase();
+
+  const isImage =
+    res.ok &&
+    [
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "image/gif",
+      "image/avif",
+    ].includes(contentType);
+
+  const location =
+    res.status >= 300 && res.status < 400
+      ? res.headers.get("location")
+      : null;
+
+  try {
+    await res.body?.cancel();
+  } catch {}
+
+  return { isImage, location };
+}
+
+async function fetchPixivArtworkImages(
+  artworkId: string,
+): Promise<string[]> {
+  if (!/^[0-9]{1,20}$/.test(artworkId)) {
+    return [];
+  }
+
+  const candidates: string[] = [];
+  const maxImages = 10;
+
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    TIMEOUT_MS,
+  );
+
+  try {
+    const rootUrl = new URL(
+      "https://pixiv.cat/" + artworkId + ".jpg",
+    );
+
+    await assertSafeUrl(rootUrl.toString());
+
+    const first = await probePixivCatImage(
+      rootUrl,
+      controller.signal,
+    );
+
+    if (first.isImage) {
+      return [rootUrl.toString()];
+    }
+
+    if (!first.location) {
+      return [];
+    }
+
+    const firstNumberedUrl = new URL(
+      "https://pixiv.cat/" + artworkId + "-1.jpg",
+    );
+
+    const redirectedUrl = new URL(
+      first.location,
+      rootUrl,
+    );
+
+    // 同じ作品の1枚目への転送のみ許可する。
+    if (
+      redirectedUrl.toString() !==
+      firstNumberedUrl.toString()
+    ) {
+      return [];
+    }
+
+    for (let index = 1; index <= maxImages; index++) {
+      const imageUrl = new URL(
+        "https://pixiv.cat/" +
+          artworkId + "-" + index + ".jpg",
+      );
+
+      const result = await probePixivCatImage(
+        imageUrl,
+        controller.signal,
+      );
+
+      if (!result.isImage) {
+        break;
+      }
+
+      candidates.push(imageUrl.toString());
+    }
+
+    return candidates;
+  } catch {
+    // 途中で失敗しても取得済みの候補は保持する。
+    return candidates;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchPageMetadata(rawUrl: string, redirectCount = 0) {
   const initialUrl = await assertSafeUrl(rawUrl);
   const xPostUrl = getXPostUrl(initialUrl);
+  const pixivArtworkId = getPixivArtworkId(initialUrl);
 
   async function fetchXFallback() {
     if (!xPostUrl) return null;
@@ -1038,6 +1273,29 @@ if (res.status >= 300 && res.status < 400) {
 
         const fallback = await fetchXFallback();
         if (fallback) return fallback;
+      }
+
+      if (pixivArtworkId && res.status === 403) {
+        try {
+          await res.body?.cancel();
+        } catch {}
+
+        const [pixivTitle, pixivImages] =
+          await Promise.all([
+            fetchPixivArtworkTitle(pixivArtworkId),
+            fetchPixivArtworkImages(pixivArtworkId),
+          ]);
+
+        if (pixivTitle || pixivImages.length > 0) {
+          return {
+            finalUrl: initialUrl.toString(),
+            title:
+              pixivTitle ||
+              "Pixiv 作品ID " + pixivArtworkId,
+            thumbnailUrl: pixivImages[0] || "",
+            imageCandidates: pixivImages,
+          };
+        }
       }
 
       throw new Error(`ページ取得に失敗しました (${res.status})`);
