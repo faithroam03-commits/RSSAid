@@ -776,15 +776,12 @@ async function fetchXPostImages(
     TIMEOUT_MS,
   );
 
-  let stage = "dns";
-
   try {
     const apiUrl = new URL(
       "https://api.fxtwitter.com/2/status/" + postId,
     );
 
     await assertSafeUrl(apiUrl.toString());
-    stage = "fetch";
 
     const res = await fetch(apiUrl, {
       redirect: "manual",
@@ -794,14 +791,6 @@ async function fetchXPostImages(
         "user-agent": "RandomLinkApp/0.1 (+personal bookmark preview)",
       },
     });
-
-    console.warn("[RL X images] response", {
-      status: res.status,
-      contentType: res.headers.get("content-type"),
-      mitigation: res.headers.get("cf-mitigated"),
-    });
-
-    stage = "body";
 
     if (
       !res.ok ||
@@ -836,8 +825,6 @@ async function fetchXPostImages(
 
     text += decoder.decode();
 
-    stage = "json";
-
     const json = JSON.parse(text) as {
       code?: unknown;
       status?: {
@@ -854,20 +841,12 @@ async function fetchXPostImages(
       json?.code !== 200 ||
       json.status?.id !== postId
     ) {
-      console.warn("[RL X images] invalid response", {
-        code: typeof json?.code === "number" ? json.code : null,
-        idMatches: json?.status?.id === postId,
-        idType: typeof json?.status?.id,
-      });
       return [];
     }
 
     const media = json.status.media;
 
-    if (!media) {
-      console.warn("[RL X images] no media");
-      return [];
-    }
+    if (!media) return [];
 
     const items = [
       ...(Array.isArray(media.all) ? media.all : []),
@@ -901,21 +880,8 @@ async function fetchXPostImages(
       }
     }
 
-    console.warn("[RL X images] candidates", {
-      items: items.length,
-      count: candidates.size,
-    });
-
     return [...candidates];
-  } catch (error) {
-    console.warn("[RL X images] failed", {
-      stage,
-      name: error instanceof Error ? error.name : typeof error,
-      message: error instanceof Error
-        ? error.message.split(postId).join("[id]").slice(0, 200)
-        : "unknown error",
-    });
-
+  } catch {
     return [];
   } finally {
     clearTimeout(timer);
