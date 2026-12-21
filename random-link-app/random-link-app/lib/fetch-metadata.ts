@@ -791,6 +791,7 @@ async function fetchXPostImages(
       signal: controller.signal,
       headers: {
         accept: "application/json",
+        "user-agent": "RandomLinkApp/0.1 (+personal bookmark preview)",
       },
     });
 
