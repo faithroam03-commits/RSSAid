@@ -621,8 +621,295 @@ function getEbookJapanMetadataUrl(
   return metadataUrl;
 }
 
+function getXPostUrl(url: URL): string | null {
+  const hosts = [
+    "x.com",
+    "www.x.com",
+    "twitter.com",
+    "www.twitter.com",
+    "mobile.twitter.com",
+  ];
+
+  if (!hosts.includes(url.hostname.toLowerCase()) || url.port) {
+    return null;
+  }
+
+  const match = url.pathname.match(
+    /^\/([a-zA-Z0-9_]{1,15})\/status\/([0-9]+)(?:\/(?:video|photo)\/[0-9]+)?\/?$/,
+  );
+
+  if (!match) return null;
+
+  return "https://x.com/" + match[1] + "/status/" + match[2];
+}
+
+async function fetchXPostTitle(
+  postUrl: string,
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    TIMEOUT_MS,
+  );
+
+  try {
+    const apiUrl = new URL("https://publish.x.com/oembed");
+    apiUrl.searchParams.set("url", postUrl);
+    apiUrl.searchParams.set("omit_script", "true");
+
+    await assertSafeUrl(apiUrl.toString());
+
+    const res = await fetch(apiUrl, {
+      redirect: "manual",
+      signal: controller.signal,
+      headers: {
+        accept: "application/json",
+      },
+    });
+
+    if (
+      !res.ok ||
+      !(res.headers.get("content-type") || "")
+        .toLowerCase()
+        .includes("application/json")
+    ) {
+      await res.body?.cancel();
+      return null;
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) return null;
+
+    const decoder = new TextDecoder();
+    let total = 0;
+    let text = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      total += value.byteLength;
+
+      if (total > 128_000) {
+        await reader.cancel();
+        return null;
+      }
+
+      text += decoder.decode(value, { stream: true });
+    }
+
+    text += decoder.decode();
+
+    const json = JSON.parse(text);
+
+    if (typeof json?.html !== "string") return null;
+
+    const $ = cheerio.load(json.html);
+    const post = $("blockquote.twitter-tweet p").first();
+
+    post.find("a").each((_, el) => {
+      const linkText = $(el).text().trim();
+
+      if (/^(?:https?:\/\/)?pic\.(?:twitter|x)\.com\//i.test(linkText)) {
+        $(el).remove();
+      }
+    });
+
+    post.find("br").replaceWith(" ");
+
+    const title = post.text().replace(/\s+/g, " ").trim();
+
+    return title ? title.slice(0, 300) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeXThumbnailUrl(
+  value: unknown,
+): string | null {
+  if (typeof value !== "string") return null;
+
+  try {
+    const url = new URL(value);
+
+    if (
+      url.protocol !== "https:" ||
+      url.hostname !== "pbs.twimg.com" ||
+      url.username ||
+      url.password ||
+      url.port
+    ) {
+      return null;
+    }
+
+    if (
+      !/^\/(?:media|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)\//.test(
+        url.pathname,
+      )
+    ) {
+      return null;
+    }
+
+    url.hash = "";
+
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchXPostImages(
+  postUrl: string,
+): Promise<string[]> {
+  const postId = postUrl.split("/").pop() || "";
+
+  if (!/^[0-9]{2,20}$/.test(postId)) {
+    return [];
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    TIMEOUT_MS,
+  );
+
+  try {
+    const apiUrl = new URL(
+      "https://api.fxtwitter.com/2/status/" + postId,
+    );
+
+    await assertSafeUrl(apiUrl.toString());
+
+    const res = await fetch(apiUrl, {
+      redirect: "manual",
+      signal: controller.signal,
+      headers: {
+        accept: "application/json",
+      },
+    });
+
+    if (
+      !res.ok ||
+      !(res.headers.get("content-type") || "")
+        .toLowerCase()
+        .includes("application/json")
+    ) {
+      await res.body?.cancel();
+      return [];
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) return [];
+
+    const decoder = new TextDecoder();
+    let total = 0;
+    let text = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      total += value.byteLength;
+
+      if (total > 512_000) {
+        await reader.cancel();
+        return [];
+      }
+
+      text += decoder.decode(value, { stream: true });
+    }
+
+    text += decoder.decode();
+
+    const json = JSON.parse(text) as {
+      code?: unknown;
+      status?: {
+        id?: unknown;
+        media?: {
+          all?: unknown;
+          photos?: unknown;
+          videos?: unknown;
+        };
+      };
+    };
+
+    if (
+      json?.code !== 200 ||
+      json.status?.id !== postId
+    ) {
+      return [];
+    }
+
+    const media = json.status.media;
+
+    if (!media) return [];
+
+    const items = [
+      ...(Array.isArray(media.all) ? media.all : []),
+      ...(Array.isArray(media.photos) ? media.photos : []),
+      ...(Array.isArray(media.videos) ? media.videos : []),
+    ];
+
+    const candidates = new Set<string>();
+
+    for (const item of items) {
+      if (candidates.size >= 30) break;
+
+      if (!item || typeof item !== "object") continue;
+
+      let imageUrl: string | null = null;
+
+      if (item.type === "photo") {
+        imageUrl = normalizeXThumbnailUrl(item.url);
+      } else if (item.type === "video") {
+        imageUrl = normalizeXThumbnailUrl(
+          item.thumbnail_url,
+        );
+      } else if (item.type === "gif") {
+        imageUrl =
+          normalizeXThumbnailUrl(item.thumbnail_url) ||
+          normalizeXThumbnailUrl(item.url);
+      }
+
+      if (imageUrl) {
+        candidates.add(imageUrl);
+      }
+    }
+
+    return [...candidates];
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchPageMetadata(rawUrl: string, redirectCount = 0) {
   const initialUrl = await assertSafeUrl(rawUrl);
+  const xPostUrl = getXPostUrl(initialUrl);
+
+  async function fetchXFallback() {
+    if (!xPostUrl) return null;
+
+    const [title, imageCandidates] = await Promise.all([
+      fetchXPostTitle(xPostUrl),
+      fetchXPostImages(xPostUrl),
+    ]);
+
+    if (!title && imageCandidates.length === 0) {
+      return null;
+    }
+
+    return {
+      finalUrl: initialUrl.toString(),
+      title: title || initialUrl.hostname,
+      thumbnailUrl: imageCandidates[0] || "",
+      imageCandidates,
+    };
+  }
 
     const youtubeVideoId = getYouTubeVideoId(initialUrl);
 
@@ -739,7 +1026,21 @@ if (res.status >= 300 && res.status < 400) {
   return fetchPageMetadata(next, redirectCount + 1);
 }
     
-    if (!res.ok) throw new Error(`ページ取得に失敗しました (${res.status})`);
+    if (!res.ok) {
+      if (
+        xPostUrl &&
+        (res.status === 403 || res.status >= 500)
+      ) {
+        try {
+          await res.body?.cancel();
+        } catch {}
+
+        const fallback = await fetchXFallback();
+        if (fallback) return fallback;
+      }
+
+      throw new Error(`ページ取得に失敗しました (${res.status})`);
+    }
 
 const contentType = (
   res.headers.get("content-type") || ""
@@ -1015,10 +1316,48 @@ $("[style]").each((_, el) => {
       }
     }
     
+    let finalTitle = title;
+    let finalImage = image;
+
+    if (xPostUrl) {
+      const normalizedTitle = title.trim().toLowerCase();
+
+      const needsTitle =
+        normalizedTitle === "x" ||
+        normalizedTitle === "twitter" ||
+        normalizedTitle === initialUrl.hostname.toLowerCase() ||
+        normalizedTitle === "x.com" ||
+        normalizedTitle === "twitter.com";
+
+      const needsImages =
+        !image && candidates.size === 0;
+
+      const [xTitle, xImages] = await Promise.all([
+        needsTitle
+          ? fetchXPostTitle(xPostUrl)
+          : Promise.resolve(null),
+        needsImages
+          ? fetchXPostImages(xPostUrl)
+          : Promise.resolve([] as string[]),
+      ]);
+
+      if (xTitle) {
+        finalTitle = xTitle;
+      }
+
+      if (xImages.length > 0) {
+        finalImage = xImages[0];
+
+        for (const xImage of xImages) {
+          candidates.add(xImage);
+        }
+      }
+    }
+
     return {
       finalUrl: initialUrl.toString(),
-      title: title.slice(0, 300),
-      thumbnailUrl: image,
+      title: finalTitle.slice(0, 300),
+      thumbnailUrl: finalImage,
       imageCandidates: [...candidates]
     };
   } catch (e) {
