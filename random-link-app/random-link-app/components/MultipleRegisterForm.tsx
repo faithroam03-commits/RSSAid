@@ -63,42 +63,92 @@ function isValidHttpUrl(value: string): boolean {
 async function checkUrlsSafety(
   urls: string[]
 ): Promise<boolean[]> {
-  const response = await fetch("/api/check-urls", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({ urls }),
-  });
+  const BATCH_SIZE = 10;
+  const MAX_ATTEMPTS = 3;
+  const safeResults: boolean[] = [];
 
-  const data = await response.json();
+  const wait = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-  if (!response.ok) {
-    throw new Error(
-      data.error || "URLの安全性を確認できません。"
-    );
+  for (let offset = 0; offset < urls.length; offset += BATCH_SIZE) {
+    const batch = urls.slice(offset, offset + BATCH_SIZE);
+
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      let response: Response;
+
+      try {
+        response = await fetch("/api/check-urls", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ urls: batch }),
+        });
+      } catch (error) {
+        if (attempt >= MAX_ATTEMPTS) {
+          throw error;
+        }
+
+        await wait(attempt * 10000);
+        continue;
+      }
+
+      const data = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        const message =
+          typeof data?.error === "string"
+            ? data.error
+            : "URLの安全性を確認できません。";
+
+        const rateLimited =
+          response.status === 429 ||
+          message.includes("(429)");
+
+        const retryable =
+          rateLimited ||
+          [408, 500, 502, 503, 504].includes(response.status);
+
+        if (retryable && attempt < MAX_ATTEMPTS) {
+          await wait(
+            rateLimited ? 65000 : attempt * 10000
+          );
+          continue;
+        }
+
+        throw new Error(message);
+      }
+
+      const results = data?.results;
+
+      if (
+        !Array.isArray(results) ||
+        results.length !== batch.length ||
+        results.some(
+          (result, index) =>
+            !result ||
+            result.url !== batch[index] ||
+            typeof result.safe !== "boolean"
+        )
+      ) {
+        throw new Error(
+          "安全性確認の結果が正しく取得できませんでした。"
+        );
+      }
+
+      safeResults.push(
+        ...results.map(
+          (result: { safe: boolean }) => result.safe
+        )
+      );
+
+      break;
+    }
   }
 
-  const results = data.results;
-
-  if (
-    !Array.isArray(results) ||
-    results.length !== urls.length ||
-    results.some(
-      (result, index) =>
-        result.url !== urls[index] ||
-        typeof result.safe !== "boolean"
-    )
-  ) {
-    throw new Error(
-      "安全性確認の結果が正しく取得できませんでした。"
-    );
-  }
-
-  return results.map(
-    (result: { safe: boolean }) => result.safe
-  );
+  return safeResults;
 }
+
 
 function applySafetyResults(
   currentItems: UrlItem[],
