@@ -10,7 +10,7 @@ import { downloadThumbnail } from "@/lib/download-thumbnail";
 import { useDownloadToast } from "@/components/DownloadToastProvider";
 import { getDisplayImageUrl } from "@/lib/display-image-url";
 import { saveThumbnailHistory } from "@/lib/thumbnail-history";
-import { getDownloadFolder } from "@/lib/download-folder";
+import { getWritableDownloadFolder } from "@/lib/download-folder";
 
 type Props = {
   genres: string[];
@@ -682,6 +682,56 @@ setHasLoaded(true);
 void fetchAllMetadata(nextItems);
   }
 
+type AutoDownloadPreparation = {
+  enabled: boolean;
+  folderReady: boolean;
+  error: string;
+};
+
+async function prepareAutoDownload(
+  currentItems: UrlItem[]
+): Promise<AutoDownloadPreparation> {
+  const enabled =
+    localStorage.getItem(
+      "randomLinkAutoThumbnailDownload"
+    ) === "true";
+
+  const result: AutoDownloadPreparation = {
+    enabled,
+    folderReady: false,
+    error: "",
+  };
+
+  if (!enabled) return result;
+
+  const hasThumbnail = currentItems.some(
+    (item) =>
+      item.valid &&
+      item.saveStatus !== "saved" &&
+      item.status !== "unsafe" &&
+      item.thumbnailUrl.trim()
+  );
+
+  if (!hasThumbnail) return result;
+
+  try {
+    const folder = await getWritableDownloadFolder();
+
+    result.folderReady = folder !== null;
+
+    if (!folder) {
+      result.error = "保存先フォルダが設定されていません。";
+    }
+  } catch (error) {
+    result.error =
+      error instanceof Error
+        ? error.name + ": " + error.message
+        : String(error);
+  }
+
+  return result;
+}
+
 async function handleRequestSave() {
   if (
     !hasLoaded ||
@@ -707,6 +757,8 @@ async function handleRequestSave() {
   setError("");
 
   try {
+    const autoDownload = await prepareAutoDownload(items);
+
     // 登録対象の安全性を自動確認する
     const checkedItems = await checkSafetyForSave(items);
 
@@ -730,7 +782,7 @@ async function handleRequestSave() {
       return;
     }
 
-  await saveCheckedItems(checkedItems);
+  await saveCheckedItems(checkedItems, autoDownload);
   
   } catch (e) {
     const message =
@@ -773,6 +825,8 @@ async function handleConfirmExclude() {
   try {
     const previousExcluded = getExcludedNumbers(items);
 
+    const autoDownload = await prepareAutoDownload(items);
+
     // 除外して保存する直前にも安全性を再確認する
     const checkedItems = await checkSafetyForSave(items);
     setItems(checkedItems);
@@ -800,7 +854,7 @@ async function handleConfirmExclude() {
     }
 
     setShowExcludeConfirm(false);
-    await saveCheckedItems(checkedItems);
+    await saveCheckedItems(checkedItems, autoDownload);
   } catch (e) {
     setItems((prev) =>
       prev.map((item) =>
@@ -823,7 +877,8 @@ async function handleConfirmExclude() {
 }
 
 async function saveCheckedItems(
-  checkedItems: UrlItem[]
+  checkedItems: UrlItem[],
+  autoDownload: AutoDownloadPreparation
 ) {
 const targets = checkedItems.filter(isSaveCandidate);
 
@@ -831,25 +886,24 @@ if (targets.length === 0) {
   return;
 }
 
-// 登録開始時点の自動保存設定を取得する。
-const autoDownloadEnabled =
-  localStorage.getItem(
-    "randomLinkAutoThumbnailDownload"
-  ) === "true";
+const autoDownloadEnabled = autoDownload.enabled;
+const autoDownloadFolderEnabled = autoDownload.folderReady;
 
-// 保存先が未設定なら自動保存を行わない。
-// 手動ダウンロードは従来どおり利用できる。
-let autoDownloadFolderEnabled = false;
+let autoSavedCount = 0;
+let autoFailedCount = 0;
+let autoAlreadySavedCount = 0;
+let autoNoImageCount = 0;
+let autoHistoryFailedCount = 0;
+let firstAutoError = "";
 
-if (autoDownloadEnabled) {
-  try {
-    autoDownloadFolderEnabled =
-      (await getDownloadFolder()) !== null;
-  } catch (error) {
-    console.error(
-      "自動保存先フォルダの取得に失敗しました:",
-      error
-    );
+function recordAutoFailure(error: unknown) {
+  autoFailedCount++;
+
+  if (!firstAutoError) {
+    firstAutoError =
+      error instanceof Error
+        ? error.name + ": " + error.message
+        : String(error);
   }
 }
 
@@ -906,12 +960,18 @@ const alreadySaved =
   autoDownloaded.savedFiles.has(item.thumbnailUrl);
 
 // 自動保存はURL登録完了後に実行する。
-if (
+if (autoDownloadEnabled && !item.thumbnailUrl.trim()) {
+  autoNoImageCount++;
+} else if (autoDownloadEnabled && alreadySaved) {
+  autoAlreadySavedCount++;
+} else if (
   autoDownloadEnabled &&
-  autoDownloadFolderEnabled &&
-  item.thumbnailUrl.trim() &&
-  !alreadySaved
+  !autoDownloadFolderEnabled
 ) {
+  recordAutoFailure(
+    autoDownload.error || "保存先を利用できません。"
+  );
+} else if (autoDownloadEnabled) {
   try {
     const candidateNumber = Math.max(
       1,
@@ -929,18 +989,27 @@ if (
     );
 
     if (result.ok && result.saveMethod === "folder") {
+      autoSavedCount++;
+
       try {
         await saveThumbnailHistory(
           insertedId,
           result.fileName
         );
       } catch (error) {
+        autoHistoryFailedCount++;
         console.error(
           `No.${item.number}の自動保存履歴の記録に失敗しました:`,
           error
         );
       }
     } else {
+      recordAutoFailure(
+        result.ok
+          ? "フォルダに保存されませんでした。"
+          : result.error
+      );
+
       console.warn(
         `No.${item.number}の画像自動保存に失敗しました:`,
         result.ok
@@ -949,6 +1018,8 @@ if (
       );
     }
   } catch (error) {
+    recordAutoFailure(error);
+
     console.error(
       `No.${item.number}の画像自動保存エラー:`,
       error
@@ -976,6 +1047,36 @@ if (
       }
 
       setSaveProgress(index + 1);
+    }
+
+    if (autoDownloadEnabled) {
+      const messages = [
+        "画像自動保存結果",
+        "",
+        "カード登録成功：" +
+          (targets.length - failedNumbers.length) + "件",
+        "画像保存成功：" + autoSavedCount + "件",
+        "画像保存失敗：" + autoFailedCount + "件",
+        "手動保存済み：" + autoAlreadySavedCount + "件",
+        "サムネイルなし：" + autoNoImageCount + "件",
+      ];
+
+      if (autoHistoryFailedCount > 0) {
+        messages.push(
+          "保存履歴の記録失敗：" +
+          autoHistoryFailedCount + "件"
+        );
+      }
+
+      if (firstAutoError) {
+        messages.push(
+          "",
+          "最初の保存失敗理由：",
+          firstAutoError
+        );
+      }
+
+      window.alert(messages.join("\n"));
     }
 
     if (failedNumbers.length > 0) {
