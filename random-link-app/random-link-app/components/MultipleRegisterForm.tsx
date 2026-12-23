@@ -1238,7 +1238,7 @@ disabled={isFetching || isSaving || isCheckingSafety}
 
 <button
   type="button"
-  className="btn"
+  className="btn primary primary-when-enabled"
   disabled={!hasLoaded || isFetching || isSaving || isCheckingSafety}
         onClick={() => {
 setItems((prev) =>
@@ -1304,6 +1304,7 @@ setItems((prev) =>
 
       <button
         type="button"
+        className="btn primary primary-when-enabled"
 disabled={
   !hasLoaded ||
   isFetching ||

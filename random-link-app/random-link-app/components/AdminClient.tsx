@@ -644,6 +644,43 @@ async function selectUnsavedThumbnails() {
   }
 }
 
+async function selectCurrentPageUnsavedThumbnails() {
+  if (bulkDownloading) return;
+
+  try {
+    const savedIds = new Set(
+      await getSavedThumbnailIds()
+    );
+
+    const unsavedIds = pageLinks
+      .filter((link) => !savedIds.has(link.id))
+      .map((link) => link.id);
+
+    // 現在のページの未保存カードだけを選択する。
+    setSelectedIds(new Set(unsavedIds));
+
+    if (unsavedIds.length === 0) {
+      setBulkMessage(
+        `${currentPage}ページ目に未保存のカードはありません。`
+      );
+      return;
+    }
+
+    setBulkMessage(
+      `${currentPage}ページ目の未保存カードを` +
+        `${unsavedIds.length}件選択しました。`
+    );
+  } catch (error) {
+    setBulkMessage(
+      `保存履歴の取得に失敗しました：${
+        error instanceof Error
+          ? error.message
+          : "不明なエラー"
+      }`
+    );
+  }
+}
+
 async function resetSelectedThumbnailHistory() {
   if (bulkDownloading || selectedIds.size === 0) {
     return;
@@ -1204,7 +1241,7 @@ async function deleteSelectedLinks() {
 </div>
         <button
           type="button"
-          className="btn"
+          className="btn primary primary-when-enabled"
           onClick={moveSelectedLinks}
           disabled={!bulkGenre || selectedIds.size === 0}
         >
@@ -1249,6 +1286,15 @@ async function deleteSelectedLinks() {
         <button
           type="button"
           className="btn"
+          onClick={selectCurrentPageUnsavedThumbnails}
+          disabled={!pageLinks.length || bulkDownloading}
+        >
+          このページの未保存を選択
+        </button>
+
+        <button
+          type="button"
+          className="btn primary primary-when-enabled"
           onClick={downloadSelectedImages}
           disabled={
             selectedIds.size === 0 || bulkDownloading
