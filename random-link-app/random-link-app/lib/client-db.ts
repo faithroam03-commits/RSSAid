@@ -2,6 +2,7 @@
 
 import { openDB, type DBSchema } from "idb";
 import type { TextCardStyle } from "@/lib/types";
+import { clearSkippedThumbnailHistory } from "@/lib/thumbnail-history";
 
 interface RandomLinkDB extends DBSchema {
   links: {
@@ -582,6 +583,20 @@ export async function updateClientLink(
 
   await db.put("links", updated);
 
+  // サムネイルが変更された場合は保存不要状態を解除する。
+  if (
+    updated.thumbnail_url !== current.thumbnail_url
+  ) {
+    try {
+      await clearSkippedThumbnailHistory([id]);
+    } catch (error) {
+      console.warn(
+        "保存不要状態の解除に失敗しました:",
+        error
+      );
+    }
+  }
+
   return updated;
 }
 
@@ -607,6 +622,16 @@ export async function deleteClientLink(id: number) {
   }
 
   await tx.done;
+
+  // 削除済みカードの保存不要記録を残さない。
+  try {
+    await clearSkippedThumbnailHistory([id]);
+  } catch (error) {
+    console.warn(
+      "削除したカードの保存不要記録の解除に失敗しました:",
+      error
+    );
+  }
 }
 export async function deleteClientGenre(name: string) {
   const trimmedName = name.trim();

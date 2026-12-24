@@ -19,7 +19,8 @@ import { getDisplayImageUrl } from "@/lib/display-image-url";
 import { getWritableDownloadFolder } from "@/lib/download-folder";
 import {
   saveThumbnailHistory,
-  getSavedThumbnailIds,
+  getThumbnailSaveStates,
+  skipThumbnailSaves,
   clearSelectedThumbnailHistory,
 } from "@/lib/thumbnail-history";
 import { createPortal } from "react-dom";
@@ -573,13 +574,43 @@ function toggleAllVisible() {
   });
 }
 
+async function getHandledThumbnailIds(
+  candidates: readonly {
+    id: number;
+    thumbnail_url?: string | null;
+  }[]
+): Promise<Set<number>> {
+  const states = await getThumbnailSaveStates();
+
+  const handledIds = new Set(states.savedIds);
+
+  const skippedById = new Map(
+    states.skipped.map(
+      (item) => [item.cardId, item]
+    )
+  );
+
+  for (const link of candidates) {
+    const skipped = skippedById.get(link.id);
+
+    if (
+      skipped &&
+      skipped.thumbnailUrl ===
+        (link.thumbnail_url ?? null)
+    ) {
+      handledIds.add(link.id);
+    }
+  }
+
+  return handledIds;
+}
+
 async function selectUnsavedThumbnails() {
   if (bulkDownloading) return;
 
   try {
-    const savedIds = new Set(
-      await getSavedThumbnailIds()
-    );
+    const handledIds =
+      await getHandledThumbnailIds(links);
 
     const startIndex =
       (currentPage - 1) * PAGE_SIZE;
@@ -590,7 +621,7 @@ async function selectUnsavedThumbnails() {
         page: Math.floor(index / PAGE_SIZE) + 1,
       }))
       .slice(startIndex)
-      .filter(({ link }) => !savedIds.has(link.id))
+      .filter(({ link }) => !handledIds.has(link.id))
       .slice(0, 100);
 
     setSelectedIds(
@@ -648,12 +679,11 @@ async function selectCurrentPageUnsavedThumbnails() {
   if (bulkDownloading) return;
 
   try {
-    const savedIds = new Set(
-      await getSavedThumbnailIds()
-    );
+    const handledIds =
+      await getHandledThumbnailIds(pageLinks);
 
     const unsavedIds = pageLinks
-      .filter((link) => !savedIds.has(link.id))
+      .filter((link) => !handledIds.has(link.id))
       .map((link) => link.id);
 
     // 現在のページの未保存カードだけを選択する。
@@ -681,29 +711,109 @@ async function selectCurrentPageUnsavedThumbnails() {
   }
 }
 
+async function markSelectedFailuresAsSkipped() {
+  if (bulkDownloading) return;
+
+  const failedIds = new Set(
+    bulkDownloadFailures.map((item) => item.id)
+  );
+
+  const targets = allLinks.filter(
+    (link) =>
+      selectedIds.has(link.id) &&
+      failedIds.has(link.id)
+  );
+
+  if (targets.length === 0) {
+    setBulkMessage(
+      "保存不要にする失敗カードを選択してください。"
+    );
+    return;
+  }
+
+  const confirmed = window.confirm(
+    targets.length + "件を保存不要にしますか？\n\n" +
+    "今後、未保存カードの一括選択から除外します。\n" +
+    "カードや画像ファイルは削除されません。"
+  );
+
+  if (!confirmed) return;
+
+  try {
+    const skippedIds = await skipThumbnailSaves(
+      targets.map((link) => ({
+        cardId: link.id,
+        thumbnailUrl: link.thumbnail_url ?? null,
+      }))
+    );
+
+    if (skippedIds.length === 0) {
+      setBulkMessage(
+        "保存不要にできる未保存カードはありません。"
+      );
+      return;
+    }
+
+    const processed = new Set(skippedIds);
+
+    setBulkDownloadFailures((previous) =>
+      previous.filter(
+        (item) => !processed.has(item.id)
+      )
+    );
+
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+
+      for (const id of processed) {
+        next.delete(id);
+      }
+
+      return next;
+    });
+
+    setBulkMessage(
+      skippedIds.length +
+      "件を保存不要として記録しました。"
+    );
+  } catch (error) {
+    setBulkMessage(
+      "保存不要の記録に失敗しました：" +
+      (
+        error instanceof Error
+          ? error.message
+          : "不明なエラー"
+      )
+    );
+  }
+}
+
 async function resetSelectedThumbnailHistory() {
   if (bulkDownloading || selectedIds.size === 0) {
     return;
   }
 
   try {
-    const savedIds = new Set(
-      await getSavedThumbnailIds()
-    );
+    const states = await getThumbnailSaveStates();
+
+    const handledIds = new Set([
+      ...states.savedIds,
+      ...states.skipped.map((item) => item.cardId),
+    ]);
 
     const targetIds = [...selectedIds].filter(
-      (id) => savedIds.has(id)
+      (id) => handledIds.has(id)
     );
 
     if (targetIds.length === 0) {
       setBulkMessage(
-        "選択したカードに保存履歴はありません。"
+        "選択したカードに保存済み・保存不要の記録はありません。"
       );
       return;
     }
 
     const confirmed = window.confirm(
-      `選択したカードのうち、${targetIds.length}件の画像保存履歴を解除しますか？\n\n` +
+      `選択したカードのうち、${targetIds.length}件の画像保存状態（保存済み・保存不要）を解除しますか？\n\n` +
       "端末に保存した画像ファイルは削除されません。"
     );
 
@@ -712,11 +822,11 @@ async function resetSelectedThumbnailHistory() {
     await clearSelectedThumbnailHistory(targetIds);
 
     setBulkMessage(
-      `${targetIds.length}件の画像保存履歴を解除しました。`
+      `${targetIds.length}件の画像保存状態を解除しました。`
     );
   } catch (error) {
     setBulkMessage(
-      `画像保存履歴の解除に失敗しました：${
+      `画像保存状態の解除に失敗しました：${
         error instanceof Error
           ? error.message
           : "不明なエラー"
@@ -1310,7 +1420,7 @@ async function deleteSelectedLinks() {
     selectedIds.size === 0 || bulkDownloading
   }
 >
-  選択カードの保存履歴を解除
+  選択カードの保存状態を解除
 </button>
       </div>
     </section>
@@ -1358,6 +1468,21 @@ async function deleteSelectedLinks() {
   }}
 >
   失敗したカードだけ選択
+</button>
+
+<button
+  type="button"
+  className="btn primary primary-when-enabled"
+  style={{ marginTop: 12 }}
+  disabled={
+    bulkDownloading ||
+    !bulkDownloadFailures.some(
+      (item) => selectedIds.has(item.id)
+    )
+  }
+  onClick={markSelectedFailuresAsSkipped}
+>
+  選択カードを保存不要にする
 </button>
 
     <ul style={{ paddingLeft: 20 }}>
