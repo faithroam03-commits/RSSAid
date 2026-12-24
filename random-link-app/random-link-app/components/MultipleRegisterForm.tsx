@@ -684,7 +684,7 @@ void fetchAllMetadata(nextItems);
 
 type AutoDownloadPreparation = {
   enabled: boolean;
-  folderReady: boolean;
+  folder: FileSystemDirectoryHandle | null;
   error: string;
 };
 
@@ -698,7 +698,7 @@ async function prepareAutoDownload(
 
   const result: AutoDownloadPreparation = {
     enabled,
-    folderReady: false,
+    folder: null,
     error: "",
   };
 
@@ -717,7 +717,7 @@ async function prepareAutoDownload(
   try {
     const folder = await getWritableDownloadFolder();
 
-    result.folderReady = folder !== null;
+    result.folder = folder;
 
     if (!folder) {
       result.error = "保存先フォルダが設定されていません。";
@@ -887,7 +887,7 @@ if (targets.length === 0) {
 }
 
 const autoDownloadEnabled = autoDownload.enabled;
-const autoDownloadFolderEnabled = autoDownload.folderReady;
+const autoDownloadFolder = autoDownload.folder;
 
 let autoSavedCount = 0;
 let autoFailedCount = 0;
@@ -966,12 +966,15 @@ if (autoDownloadEnabled && !item.thumbnailUrl.trim()) {
   autoAlreadySavedCount++;
 } else if (
   autoDownloadEnabled &&
-  !autoDownloadFolderEnabled
+  !autoDownloadFolder
 ) {
   recordAutoFailure(
     autoDownload.error || "保存先を利用できません。"
   );
-} else if (autoDownloadEnabled) {
+} else if (
+  autoDownloadEnabled &&
+  autoDownloadFolder
+) {
   try {
     const candidateNumber = Math.max(
       1,
@@ -985,7 +988,9 @@ if (autoDownloadEnabled && !item.thumbnailUrl.trim()) {
       getDisplayImageUrl(item.thumbnailUrl),
       item.title || "thumbnail",
       insertedId,
-      candidateNumber
+      candidateNumber,
+      undefined,
+      autoDownloadFolder
     );
 
     if (result.ok && result.saveMethod === "folder") {

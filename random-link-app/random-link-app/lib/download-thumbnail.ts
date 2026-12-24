@@ -58,7 +58,8 @@ export async function downloadThumbnail(
   title: string,
   cardId?: number | string,
   candidateNumber?: number,
-  genreName?: string
+  genreName?: string,
+  preparedFolder?: FileSystemDirectoryHandle
 ): Promise<ThumbnailDownloadResult> {
   if (!imageUrl.trim()) {
     return { ok: false, error: "サムネイルがありません。" };
@@ -68,8 +69,11 @@ let objectUrl: string | null = null;
 let errorStage = "保存先フォルダの確認";
 
   try {
-  // 画像取得前に保存先フォルダの権限を確認する。
-  const targetFolder = await getWritableDownloadFolder();
+  // 自動保存では事前に許可されたフォルダを使用する。
+  // 通常の手動保存では従来どおり権限を確認する。
+  const targetFolder =
+    preparedFolder ??
+    (await getWritableDownloadFolder());
 
   let fetchUrl = imageUrl;
 
