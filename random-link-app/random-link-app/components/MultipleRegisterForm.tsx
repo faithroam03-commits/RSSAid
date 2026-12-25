@@ -1437,6 +1437,32 @@ setItems((prev) =>
 {(item.status === "ready" ||
   item.status === "metadata_error") && (
   <div>
+    <label>
+      サムネイルURL（手動編集可能）
+      <input
+  type="url"
+  value={item.thumbnailUrl}
+  disabled={isSaving || isCheckingSafety || item.saveStatus === "saved"}
+  onChange={(e) => {
+          const nextUrl = e.target.value;
+
+          setItems((prev) =>
+            prev.map((current) =>
+              current.number === item.number
+                ? { ...current, thumbnailUrl: nextUrl }
+                : current
+            )
+          );
+        }}
+        placeholder="https://example.com/image.jpg"
+      />
+    </label>
+  </div>
+)}
+
+{(item.status === "ready" ||
+  item.status === "metadata_error") && (
+  <div>
     <label htmlFor={`bulk-title-${item.number}`}>
       タイトル
     </label>
@@ -1507,141 +1533,7 @@ setItems((prev) =>
 )}
 
 {(item.status === "ready" ||
-  item.status === "metadata_error") && (
-  <label>
-    ジャンル
-    <select
-  value={item.genre}
-  disabled={isSaving || isCheckingSafety || item.saveStatus === "saved"}
-  onChange={(e) => {
-        const nextGenre = e.target.value;
-
-        setItems((prev) =>
-          prev.map((current) =>
-            current.number === item.number
-              ? { ...current, genre: nextGenre }
-              : current
-          )
-        );
-      }}
-    >
-<option value="New">New</option>
-
-{genres
-  .filter((g) => g !== "New")
-  .map((g) => (
-    <option key={g} value={g}>
-      {g}
-    </option>
-  ))}
-
-{item.genre !== "New" &&
-  !genres.includes(item.genre) && (
-    <option value={item.genre}>
-      {item.genre}（新規）
-    </option>
-  )}
-</select>
-  </label>
-)}
-
-{(item.status === "ready" ||
-  item.status === "metadata_error") && (
-  <div
-    style={{
-      display: "grid",
-      gap: 12,
-      marginTop: 16,
-      marginBottom: 16,
-    }}
-  >
-    <label
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 8,
-      }}
-    >
-      <input
-        type="checkbox"
-        checked={item.showInAll}
-        disabled={
-          isSaving ||
-          isCheckingSafety ||
-          item.saveStatus === "saved"
-        }
-        onChange={(e) => {
-          const checked = e.target.checked;
-
-          setItems((prev) =>
-            prev.map((current) =>
-              current.number === item.number
-                ? { ...current, showInAll: checked }
-                : current
-            )
-          );
-        }}
-      />
-      ALLに表示する
-    </label>
-
-    <label
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 8,
-      }}
-    >
-      <input
-        type="checkbox"
-        checked={item.showInGenre}
-        disabled={
-          isSaving ||
-          isCheckingSafety ||
-          item.saveStatus === "saved"
-        }
-        onChange={(e) => {
-          const checked = e.target.checked;
-
-          setItems((prev) =>
-            prev.map((current) =>
-              current.number === item.number
-                ? { ...current, showInGenre: checked }
-                : current
-            )
-          );
-        }}
-      />
-      ジャンルタブに表示する
-    </label>
-  </div>
-)}
-
-{(item.status === "ready" ||
-  item.status === "metadata_error") && (
-  <div>
-    <label>
-      サムネイルURL（手動編集可能）
-      <input
-  type="url"
-  value={item.thumbnailUrl}
-  disabled={isSaving || isCheckingSafety || item.saveStatus === "saved"}
-  onChange={(e) => {
-          const nextUrl = e.target.value;
-
-          setItems((prev) =>
-            prev.map((current) =>
-              current.number === item.number
-                ? { ...current, thumbnailUrl: nextUrl }
-                : current
-            )
-          );
-        }}
-        placeholder="https://example.com/image.jpg"
-      />
-    </label>
-
-    {item.thumbnailUrl && (
+  item.status === "metadata_error") && item.thumbnailUrl && (
       <div style={{ marginTop: 12 }}>
         <p>選択中のサムネイル</p>
         <div
@@ -1806,7 +1698,119 @@ if (
           </button>
         </div>
       </div>
-    )}
+)}
+
+{(item.status === "ready" ||
+  item.status === "metadata_error") && (
+  <label>
+    ジャンル
+    <select
+  value={item.genre}
+  disabled={isSaving || isCheckingSafety || item.saveStatus === "saved"}
+  onChange={(e) => {
+        const nextGenre = e.target.value;
+
+        setItems((prev) =>
+          prev.map((current) =>
+            current.number === item.number
+              ? { ...current, genre: nextGenre }
+              : current
+          )
+        );
+      }}
+    >
+<option value="New">New</option>
+
+{genres
+  .filter((g) => g !== "New")
+  .map((g) => (
+    <option key={g} value={g}>
+      {g}
+    </option>
+  ))}
+
+{item.genre !== "New" &&
+  !genres.includes(item.genre) && (
+    <option value={item.genre}>
+      {item.genre}（新規）
+    </option>
+  )}
+</select>
+  </label>
+)}
+
+{(item.status === "ready" ||
+  item.status === "metadata_error") && (
+  <div
+    style={{
+      display: "grid",
+      gap: 12,
+      marginTop: 16,
+      marginBottom: 16,
+    }}
+  >
+    <label
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+      }}
+    >
+      <input
+        type="checkbox"
+        checked={item.showInAll}
+        disabled={
+          isSaving ||
+          isCheckingSafety ||
+          item.saveStatus === "saved"
+        }
+        onChange={(e) => {
+          const checked = e.target.checked;
+
+          setItems((prev) =>
+            prev.map((current) =>
+              current.number === item.number
+                ? { ...current, showInAll: checked }
+                : current
+            )
+          );
+        }}
+      />
+      ALLに表示する
+    </label>
+
+    <label
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+      }}
+    >
+      <input
+        type="checkbox"
+        checked={item.showInGenre}
+        disabled={
+          isSaving ||
+          isCheckingSafety ||
+          item.saveStatus === "saved"
+        }
+        onChange={(e) => {
+          const checked = e.target.checked;
+
+          setItems((prev) =>
+            prev.map((current) =>
+              current.number === item.number
+                ? { ...current, showInGenre: checked }
+                : current
+            )
+          );
+        }}
+      />
+      ジャンルタブに表示する
+    </label>
+  </div>
+)}
+
 {(item.status === "ready" ||
   item.status === "metadata_error") && (
   <label>
@@ -1837,8 +1841,7 @@ if (
     </select>
   </label>
 )}
-  </div>
-)}
+
 {(item.status === "ready" ||
   item.status === "metadata_error") && (
   <div
