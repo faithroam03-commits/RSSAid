@@ -64,10 +64,7 @@ const next: GridSize =
     router.refresh();
   };
 
-const visibleCount =
-  gridSize === 1 ? 9 :
-  gridSize === 4 || gridSize === "Masonry" ? 16 :
-  30;
+const visibleCount = 30;
 
 const visibleItems = items.slice(0, visibleCount);
 const cardColumns = [visibleItems];
