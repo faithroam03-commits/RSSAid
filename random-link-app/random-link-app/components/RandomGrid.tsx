@@ -135,6 +135,8 @@ onClick={(e) => {
       className="gridThumb"
       src={item.thumbnail_url}
       alt=""
+      loading="lazy"
+      decoding="async"
       style={{
         objectFit: item.image_fit === "contain" ? "contain" : "cover",
       }}

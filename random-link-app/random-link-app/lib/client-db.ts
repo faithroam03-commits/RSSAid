@@ -790,13 +790,44 @@ export async function getClientLink(id: number) {
   return db.get("links", id);
 }
 
+export async function getClientLinksByIds(
+  ids: number[]
+) {
+  const db = await getClientDb();
+
+  try {
+    const tx = db.transaction("links", "readonly");
+
+    const [links] = await Promise.all([
+      Promise.all(
+        ids.map((id) => tx.store.get(id))
+      ),
+      tx.done,
+    ]);
+
+    return links.filter(
+      (link): link is RandomLinkDB["links"]["value"] =>
+        link !== undefined
+    );
+  } finally {
+    db.close();
+  }
+}
+
 export async function getRandomClientLinks(
   count: number,
   genre?: string
 ) {
   const db = await getClientDb();
 
-  const allLinks = await db.getAll("links");
+  const allLinks =
+    genre && genre !== "ALL"
+      ? await db.getAllFromIndex(
+          "links",
+          "by-genre",
+          genre
+        )
+      : await db.getAll("links");
 
 const filtered = allLinks.filter((item) => {
   if (genre && genre !== "ALL") {
