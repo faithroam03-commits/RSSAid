@@ -2,7 +2,12 @@
 
 import { openDB, type DBSchema } from "idb";
 import type { TextCardStyle } from "@/lib/types";
+import { validateVideoFile } from "@/lib/video-thumbnail";
 import { clearSkippedThumbnailHistory } from "@/lib/thumbnail-history";
+import {
+  MAX_VIDEO_SIZE as MAX_BACKUP_VIDEO_SIZE,
+  validateVideoMetadata,
+} from "@/lib/video-thumbnail";
 
 interface RandomLinkDB extends DBSchema {
   links: {
@@ -14,7 +19,7 @@ interface RandomLinkDB extends DBSchema {
 thumbnail_url: string | null;
 image_fit: "cover" | "contain";
 text_content?: string | null;
-display_mode?: "image" | "text";
+display_mode?: "image" | "text" | "video";
 text_style?: TextCardStyle | null;
 media_id?: number | null;
 genre: string;
@@ -326,15 +331,42 @@ export type ClientLinkInput = {
   thumbnailUrl?: string | null;
 imageFit?: "cover" | "contain";
 textContent?: string | null;
-displayMode?: "image" | "text";
+displayMode?: "image" | "text" | "video";
 textStyle?: TextCardStyle | null;
   mediaId?: number | null;
+  videoFile?: File;
   genre?: string;
   showInAll?: number;
   showInGenre?: number;
 };
 
-export async function insertClientLink(input: ClientLinkInput) {
+export async function insertClientLink(
+  input: ClientLinkInput
+) {
+  const videoFile = input.videoFile;
+
+  if (videoFile) {
+    validateVideoFile(videoFile);
+
+    if (input.mediaId != null) {
+      throw new Error(
+        "複数のメディアを同時に指定できません。"
+      );
+    }
+
+    if (!input.thumbnailUrl?.trim()) {
+      throw new Error(
+        "動画のサムネイルを選択してください。"
+      );
+    }
+  }
+
+  if (input.displayMode === "video" && !videoFile) {
+    throw new Error(
+      "登録する動画が選択されていません。"
+    );
+  }
+
   const finalGenre = input.genre ?? "New";
 
   await insertClientGenre(finalGenre);
@@ -342,81 +374,136 @@ export async function insertClientLink(input: ClientLinkInput) {
   const db = await getClientDb();
   const now = new Date().toISOString();
 
-const tx = db.transaction(
-  ["links", "linkIdSequence"],
-  "readwrite"
-);
-
-const linksStore = tx.objectStore("links");
-const sequenceStore = tx.objectStore("linkIdSequence");
-
-const latest = await linksStore.openCursor(null, "prev");
-const sequence = await sequenceStore.get("links");
-
-const latestId =
-  typeof latest?.primaryKey === "number"
-    ? latest.primaryKey
-    : 0;
-
-let id: number;
-
-if (input.reservedId !== undefined) {
-  if (
-    !Number.isSafeInteger(input.reservedId) ||
-    input.reservedId <= 0
-  ) {
-    throw new Error("予約済みカードIDが正しくありません。");
-  }
-
-  const existing = await linksStore.get(input.reservedId);
-
-  if (existing) {
-    throw new Error(
-      "予約済みカードIDはすでに使用されています。"
-    );
-  }
-
-  id = input.reservedId;
-} else {
-  id = Math.max(
-    Date.now(),
-    latestId + 1,
-    sequence?.nextId ?? 0
+  const tx = db.transaction(
+    ["links", "linkIdSequence", "media"],
+    "readwrite"
   );
-}
 
-await sequenceStore.put({
-  key: "links",
-  nextId: Math.max(
-    sequence?.nextId ?? 0,
-    latestId + 1,
-    id + 1
-  ),
-});
+  // トランザクション失敗時の未処理拒否を防止する。
+  void tx.done.catch(() => {});
 
-  const showInAll = input.showInAll ?? 1;
-  const showInGenre = input.showInGenre ?? 1;
+  try {
+    const linksStore = tx.objectStore("links");
+    const sequenceStore =
+      tx.objectStore("linkIdSequence");
 
-  await linksStore.add({
-    id,
-    url: input.url,
-    title: input.title,
-    thumbnail_url: input.thumbnailUrl ?? null,
-    image_fit: input.imageFit ?? "contain",
-    text_content: input.textContent ?? null,
-    display_mode: input.displayMode ?? "image",
-    text_style: input.textStyle ?? null,
-    media_id: input.mediaId ?? null,
-    genre: finalGenre,
-    enabled: showInAll || showInGenre ? 1 : 0,
-    show_in_all: showInAll,
-    show_in_genre: showInGenre,
-    created_at: now,
-    updated_at: now,
-  });
+    const latest =
+      await linksStore.openKeyCursor(null, "prev");
 
-  await tx.done;
-  return id;
+    const sequence = await sequenceStore.get("links");
+
+    const latestId =
+      typeof latest?.primaryKey === "number"
+        ? latest.primaryKey
+        : 0;
+
+    let id: number;
+
+    if (input.reservedId !== undefined) {
+      if (
+        !Number.isSafeInteger(input.reservedId) ||
+        input.reservedId <= 0
+      ) {
+        throw new Error(
+          "予約済みカードIDが正しくありません。"
+        );
+      }
+
+      const existing =
+        await linksStore.get(input.reservedId);
+
+      if (existing) {
+        throw new Error(
+          "予約済みカードIDはすでに使用されています。"
+        );
+      }
+
+      id = input.reservedId;
+    } else {
+      id = Math.max(
+        Date.now(),
+        latestId + 1,
+        sequence?.nextId ?? 0
+      );
+    }
+
+    await sequenceStore.put({
+      key: "links",
+      nextId: Math.max(
+        sequence?.nextId ?? 0,
+        latestId + 1,
+        id + 1
+      ),
+    });
+
+    let mediaId = input.mediaId ?? null;
+
+    if (videoFile) {
+      const mediaStore = tx.objectStore("media");
+
+      const latestMedia =
+        await mediaStore.openKeyCursor(null, "prev");
+
+      const latestMediaId =
+        typeof latestMedia?.primaryKey === "number"
+          ? latestMedia.primaryKey
+          : 0;
+
+      mediaId = Math.max(
+        Date.now(),
+        latestMediaId + 1
+      );
+
+      await mediaStore.add({
+        id: mediaId,
+        blob: videoFile.slice(
+          0,
+          videoFile.size,
+          "video/mp4"
+        ),
+        filename: videoFile.name,
+        mime_type: "video/mp4",
+        created_at: now,
+      });
+    }
+
+    const showInAll = input.showInAll ?? 1;
+    const showInGenre = input.showInGenre ?? 1;
+
+    await linksStore.add({
+      id,
+      url: input.url,
+      title: input.title,
+      thumbnail_url: input.thumbnailUrl ?? null,
+      image_fit: input.imageFit ?? "contain",
+      text_content: input.textContent ?? null,
+      display_mode: input.displayMode ?? "image",
+      text_style: input.textStyle ?? null,
+      media_id: mediaId,
+      genre: finalGenre,
+      enabled: showInAll || showInGenre ? 1 : 0,
+      show_in_all: showInAll,
+      show_in_genre: showInGenre,
+      created_at: now,
+      updated_at: now,
+    });
+
+    await tx.done;
+
+    return id;
+  } catch (error) {
+    try {
+      tx.abort();
+    } catch {
+      // 既に中断されている場合。
+    }
+
+    await tx.done.catch(() => {});
+
+    throw error;
+  } finally {
+    db.close();
+  }
 }
 
 export async function insertClientGenre(name: string) {
@@ -522,10 +609,11 @@ export type ClientLinkUpdate = {
   url?: string;
   title?: string;
   thumbnailUrl?: string | null;
-imageFit?: "cover" | "contain";
-textContent?: string | null;
-displayMode?: "image" | "text";
-textStyle?: TextCardStyle | null;
+  imageFit?: "cover" | "contain";
+  textContent?: string | null;
+  displayMode?: "image" | "text" | "video";
+  textStyle?: TextCardStyle | null;
+  videoFile?: File | null;
   genre?: string;
   enabled?: number;
   showInAll?: number;
@@ -536,68 +624,209 @@ export async function updateClientLink(
   id: number,
   input: ClientLinkUpdate
 ) {
+  // undefined: 維持、File: 追加・差し替え、null: 削除
+  if (input.videoFile) {
+    validateVideoFile(input.videoFile);
+  }
+
   const db = await getClientDb();
 
-  const current = await db.get("links", id);
+  try {
+    const tx = db.transaction(
+      ["links", "media"],
+      "readwrite"
+    );
 
-  if (!current) {
-    throw new Error("更新対象のURLが見つかりません。");
-  }
-  
+    void tx.done.catch(() => {});
 
-  const updated = {
-    ...current,
-    url: input.url ?? current.url,
-    title: input.title ?? current.title,
-    thumbnail_url:
-      input.thumbnailUrl !== undefined
-        ? input.thumbnailUrl
-        : current.thumbnail_url,
-    image_fit: input.imageFit ?? current.image_fit,
-    text_content:
-      input.textContent !== undefined
-        ? input.textContent
-        : current.text_content ?? null,
-    display_mode:
-      input.displayMode ??
-      current.display_mode ??
-      "image",
-    text_style:
-      input.textStyle !== undefined
-        ? input.textStyle
-        : current.text_style ?? null,
-    genre: input.genre ?? current.genre,
-    enabled: input.enabled ?? current.enabled,
-    show_in_all:
-      input.showInAll ??
-      (input.enabled !== undefined
-        ? input.enabled
-        : current.show_in_all),
-    show_in_genre:
-      input.showInGenre ??
-      (input.enabled !== undefined
-        ? input.enabled
-        : current.show_in_genre),
-    updated_at: new Date().toISOString(),
-  };
+    const linksStore = tx.objectStore("links");
+    const mediaStore = tx.objectStore("media");
 
-  await db.put("links", updated);
-
-  // サムネイルが変更された場合は保存不要状態を解除する。
-  if (
-    updated.thumbnail_url !== current.thumbnail_url
-  ) {
     try {
-      await clearSkippedThumbnailHistory([id]);
-    } catch (error) {
-      console.warn(
-        "保存不要状態の解除に失敗しました:",
-        error
-      );
-    }
-  }
+      const current = await linksStore.get(id);
 
-  return updated;
+      if (!current) {
+        throw new Error(
+          "更新対象のURLが見つかりません。"
+        );
+      }
+
+      const updated = {
+        ...current,
+        url: input.url ?? current.url,
+        title: input.title ?? current.title,
+        thumbnail_url:
+          input.thumbnailUrl !== undefined
+            ? input.thumbnailUrl
+            : current.thumbnail_url,
+        image_fit:
+          input.imageFit ?? current.image_fit,
+        text_content:
+          input.textContent !== undefined
+            ? input.textContent
+            : current.text_content ?? null,
+        display_mode:
+          input.displayMode ??
+          current.display_mode ??
+          "image",
+        text_style:
+          input.textStyle !== undefined
+            ? input.textStyle
+            : current.text_style ?? null,
+        genre: input.genre ?? current.genre,
+        enabled: input.enabled ?? current.enabled,
+        show_in_all:
+          input.showInAll ??
+          (input.enabled !== undefined
+            ? input.enabled
+            : current.show_in_all),
+        show_in_genre:
+          input.showInGenre ??
+          (input.enabled !== undefined
+            ? input.enabled
+            : current.show_in_genre),
+        updated_at: new Date().toISOString(),
+      };
+
+      const oldMediaId = current.media_id ?? null;
+
+      const existingMedia =
+        oldMediaId !== null &&
+        (
+          input.videoFile !== undefined ||
+          updated.display_mode === "video" ||
+          !updated.url.trim()
+        )
+          ? await mediaStore.get(oldMediaId)
+          : undefined;
+
+      if (
+        input.videoFile !== undefined &&
+        oldMediaId !== null &&
+        existingMedia?.mime_type !== "video/mp4"
+      ) {
+        throw new Error(
+          "既存の画像メディアは動画に差し替えできません。"
+        );
+      }
+
+      // URL付き動画カードのリンク先を維持する
+      if (
+        (
+          input.videoFile ||
+          existingMedia?.mime_type === "video/mp4"
+        ) &&
+        !updated.url.trim()
+      ) {
+        throw new Error("元のURLを入力してください。");
+      }
+
+      if (input.videoFile) {
+        if (!updated.thumbnail_url?.trim()) {
+          throw new Error(
+            "動画のサムネイルを設定してください。"
+          );
+        }
+
+        const latest = await mediaStore.openKeyCursor(
+          null,
+          "prev"
+        );
+
+        const mediaId = Math.max(
+          Date.now(),
+          (latest?.primaryKey ?? 0) + 1
+        );
+
+        await mediaStore.add({
+          id: mediaId,
+          blob: input.videoFile.slice(
+            0,
+            input.videoFile.size,
+            "video/mp4"
+          ),
+          filename: input.videoFile.name,
+          mime_type: "video/mp4",
+          created_at: updated.updated_at,
+        });
+
+        updated.media_id = mediaId;
+
+      } else if (input.videoFile === null) {
+        updated.media_id = null;
+
+        if (updated.display_mode === "video") {
+          updated.display_mode = "image";
+        }
+      }
+
+      if (
+        updated.display_mode === "video" &&
+        !input.videoFile &&
+        existingMedia?.mime_type !== "video/mp4"
+      ) {
+        throw new Error(
+          "表示する動画が登録されていません。"
+        );
+      }
+
+      await linksStore.put(updated);
+
+      // 差し替え・削除した旧動画を整理する。
+      // 他のカードが参照している場合は削除しない。
+      if (
+        input.videoFile !== undefined &&
+        oldMediaId !== null &&
+        oldMediaId !== updated.media_id &&
+        existingMedia?.mime_type === "video/mp4"
+      ) {
+        let referenced = false;
+
+        let cursor = await linksStore.openCursor();
+
+        while (cursor) {
+          if (cursor.value.media_id === oldMediaId) {
+            referenced = true;
+            break;
+          }
+
+          cursor = await cursor.continue();
+        }
+
+        if (!referenced) {
+          await mediaStore.delete(oldMediaId);
+        }
+      }
+
+      await tx.done;
+
+      if (
+        updated.thumbnail_url !== current.thumbnail_url
+      ) {
+        try {
+          await clearSkippedThumbnailHistory([id]);
+        } catch (error) {
+          console.warn(
+            "保存不要状態の解除に失敗しました:",
+            error
+          );
+        }
+      }
+
+      return updated;
+
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {}
+
+      await tx.done.catch(() => {});
+      throw error;
+    }
+
+  } finally {
+    db.close();
+  }
 }
 
 export async function deleteClientLink(id: number) {
@@ -618,7 +847,25 @@ export async function deleteClientLink(id: number) {
   await tx.objectStore("links").delete(id);
 
   if (current.media_id != null) {
-    await tx.objectStore("media").delete(current.media_id);
+    const mediaId = current.media_id;
+    let referenced = false;
+
+    // 他のカードが利用しているメディアは削除しない。
+    const linksStore = tx.objectStore("links");
+    let cursor = await linksStore.openCursor();
+
+    while (cursor) {
+      if (cursor.value.media_id === mediaId) {
+        referenced = true;
+        break;
+      }
+
+      cursor = await cursor.continue();
+    }
+
+    if (!referenced) {
+      await tx.objectStore("media").delete(mediaId);
+    }
   }
 
   await tx.done;
@@ -868,7 +1115,7 @@ export type ClientSharedGenreData = {
     thumbnail_url: string | null;
     image_fit: "cover" | "contain";
     text_content?: string | null;
-    display_mode?: "image" | "text";
+    display_mode?: "image" | "text" | "video";
     text_style?: TextCardStyle | null;
     media_id?: number | null;
     show_in_all?: number;
@@ -883,105 +1130,206 @@ export type ClientSharedGenreData = {
     created_at: string;
   }>;
 };
-export async function exportClientGenre(
-  genreName: string
-): Promise<ClientSharedGenreData> {
-  const db = await getClientDb();
+function isSharedVideoMimeType(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    (
+      /^\s*video\//i.test(value) ||
+      /^\s*application\/mp4\s*$/i.test(value)
+    )
+  );
+}
 
-const links = (
-  await db.getAllFromIndex(
-    "links",
-    "by-genre",
-    genreName
-  )
-).sort(
-  (a, b) =>
-    new Date(b.created_at).getTime() -
-    new Date(a.created_at).getTime()
-);
+function isSharedVideoDataUrl(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    /^\s*data:(?:video\/|application\/mp4[;,])/i.test(value)
+  );
+}
 
-  // このジャンルで使用しているメディアIDだけ取得
-  const mediaIds = [
-    ...new Set(
-      links
-        .map((link) => link.media_id)
-        .filter(
-          (id): id is number =>
-            typeof id === "number"
-        )
-    ),
-  ];
+// ジャンル共有では動画本体を受け付けない。
+export function assertSharedGenreNoVideo(
+  data: ClientSharedGenreData
+): void {
+  const containsVideoCard = data.links.some(
+    (link) =>
+      link?.display_mode === "video" ||
+      isSharedVideoDataUrl(link?.thumbnail_url)
+  );
 
-  const media: NonNullable<
-    ClientSharedGenreData["media"]
-  > = [];
-
-  for (const mediaId of mediaIds) {
-    const record = await db.get("media", mediaId);
-
-    if (!record) {
-      throw new Error(
-        `メディアID ${mediaId} の画像が見つかりません。`
-      );
-    }
-
-    // 画像・GIFのデータをBase64形式に変換
-    const data = await new Promise<string>(
-      (resolve, reject) => {
-        const reader = new FileReader();
-
-        reader.onload = () => {
-          if (typeof reader.result !== "string") {
-            reject(
-              new Error("画像の変換に失敗しました。")
-            );
-            return;
-          }
-
-          resolve(reader.result);
-        };
-
-        reader.onerror = () => {
-          reject(
-            new Error("画像の読み込みに失敗しました。")
-          );
-        };
-
-        reader.readAsDataURL(record.blob);
-      }
+  const containsVideoMedia =
+    Array.isArray(data.media) &&
+    data.media.some(
+      (item) =>
+        isSharedVideoMimeType(item?.mime_type) ||
+        isSharedVideoDataUrl(item?.data)
     );
 
-    media.push({
-      id: record.id,
-      data,
-      filename: record.filename,
-      mime_type: record.mime_type,
-      created_at: record.created_at,
-    });
+  if (containsVideoCard || containsVideoMedia) {
+    throw new Error(
+      "共有ジャンルに動画データが含まれています。" +
+      "MP4本体はジャンル共有の対象外です。"
+    );
   }
+}
 
-  return {
-    version: 2,
-    genreName,
-    exportedAt: new Date().toISOString(),
+export async function exportClientGenre(
+  genreName: string
+): Promise<
+  ClientSharedGenreData & {
+    omittedVideoCount: number;
+  }
+> {
+  const db = await getClientDb();
 
-    links: links.map((link) => ({
-      url: link.url,
-      title: link.title,
-      thumbnail_url: link.thumbnail_url,
-      image_fit: link.image_fit,
-      text_content: link.text_content ?? null,
-      display_mode: link.display_mode ?? "image",
-      text_style: link.text_style ?? null,
-      media_id: link.media_id ?? null,
-      show_in_all:
-        link.show_in_all ?? link.enabled,
-      show_in_genre:
-        link.show_in_genre ?? link.enabled,
-    })),
+  try {
+    const links = (
+      await db.getAllFromIndex(
+        "links",
+        "by-genre",
+        genreName
+      )
+    ).sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() -
+        new Date(a.created_at).getTime()
+    );
 
-    media,
-  };
+    const mediaIds = [
+      ...new Set(
+        links
+          .map((link) => link.media_id)
+          .filter(
+            (id): id is number =>
+              typeof id === "number"
+          )
+      ),
+    ];
+
+    const media: NonNullable<
+      ClientSharedGenreData["media"]
+    > = [];
+
+    const videoMediaIds = new Set<number>();
+
+    for (const mediaId of mediaIds) {
+      const record = await db.get(
+        "media",
+        mediaId
+      );
+
+      if (!record) {
+        throw new Error(
+          "メディアID " + mediaId +
+          " のデータが見つかりません。"
+        );
+      }
+
+      // MP4はBase64変換せず共有対象から除外する。
+      if (
+        isSharedVideoMimeType(record.mime_type) ||
+        isSharedVideoMimeType(record.blob.type)
+      ) {
+        videoMediaIds.add(mediaId);
+        continue;
+      }
+
+      // 通常画像・GIFは従来どおり書き出す。
+      const data = await new Promise<string>(
+        (resolve, reject) => {
+          const reader = new FileReader();
+
+          reader.onload = () => {
+            if (typeof reader.result !== "string") {
+              reject(
+                new Error(
+                  "画像の変換に失敗しました。"
+                )
+              );
+              return;
+            }
+
+            resolve(reader.result);
+          };
+
+          reader.onerror = () => {
+            reject(
+              new Error(
+                "画像の読み込みに失敗しました。"
+              )
+            );
+          };
+
+          reader.readAsDataURL(record.blob);
+        }
+      );
+
+      media.push({
+        id: record.id,
+        data,
+        filename: record.filename,
+        mime_type: record.mime_type,
+        created_at: record.created_at,
+      });
+    }
+
+    const omittedVideoCount = links.filter(
+      (link) =>
+        link.display_mode === "video" ||
+        (
+          link.media_id != null &&
+          videoMediaIds.has(link.media_id)
+        )
+    ).length;
+
+    const data: ClientSharedGenreData = {
+      version: 2,
+      genreName,
+      exportedAt: new Date().toISOString(),
+
+      links: links.map((link) => ({
+        url: link.url,
+        title: link.title,
+        thumbnail_url: link.thumbnail_url,
+        image_fit: link.image_fit,
+        text_content: link.text_content ?? null,
+
+        // 動画表示は画像表示にする。
+        // テキスト表示の設定は維持する。
+        display_mode:
+          link.display_mode === "text"
+            ? "text"
+            : "image",
+
+        text_style: link.text_style ?? null,
+
+        // 除外した動画への参照も書き出さない。
+        media_id:
+          link.media_id != null &&
+          videoMediaIds.has(link.media_id)
+            ? null
+            : link.media_id ?? null,
+
+        show_in_all:
+          link.show_in_all ?? link.enabled,
+
+        show_in_genre:
+          link.show_in_genre ?? link.enabled,
+      })),
+
+      media,
+    };
+
+    assertSharedGenreNoVideo(data);
+
+    return {
+      ...data,
+      omittedVideoCount,
+    };
+
+  } finally {
+    db.close();
+  }
 }
 
 async function prepareSharedGenreMedia(
@@ -1062,6 +1410,8 @@ export async function importClientSharedGenre(
     );
   }
 
+  assertSharedGenreNoVideo(data);
+
   const targetGenre = genreName.trim();
 
   if (!targetGenre) {
@@ -1123,27 +1473,40 @@ return (
 
   // ジャンル・カード・メディアを一括保存
   const tx = db.transaction(
-    ["links", "genres", "media"],
+    ["links", "genres", "media", "linkIdSequence"],
     "readwrite"
   );
+
+  void tx.done.catch(() => {});
 
   try {
     const linksStore = tx.objectStore("links");
     const genresStore = tx.objectStore("genres");
     const mediaStore = tx.objectStore("media");
+    const sequenceStore =
+      tx.objectStore("linkIdSequence");
 
-    const [existingLinks, existingGenres, existingMedia] =
-      await Promise.all([
-        linksStore.getAll(),
-        genresStore.getAll(),
-        mediaStore.getAll(),
-      ]);
+    const latestLink =
+      await linksStore.openKeyCursor(null, "prev");
+
+    const latestMedia =
+      await mediaStore.openKeyCursor(null, "prev");
+
+    const existingGenres =
+      await genresStore.getAll();
+
+    const sequence =
+      await sequenceStore.get("links");
 
     let nextId = Math.max(
       Date.now(),
-      ...existingLinks.map((item) => item.id + 1),
-      ...existingGenres.map((item) => item.id + 1),
-      ...existingMedia.map((item) => item.id + 1)
+      (latestLink?.primaryKey ?? 0) + 1,
+      (latestMedia?.primaryKey ?? 0) + 1,
+      sequence?.nextId ?? 0,
+      existingGenres.reduce(
+        (max, item) => Math.max(max, item.id + 1),
+        0
+      )
     );
 
     let addedGenre = false;
@@ -1252,6 +1615,11 @@ updated_at: now,
       });
     }
 
+    await sequenceStore.put({
+      key: "links",
+      nextId,
+    });
+
     await tx.done;
 
     return {
@@ -1265,12 +1633,15 @@ updated_at: now,
       // 既に中断されている場合
     }
 
+    await tx.done.catch(() => {});
     throw error;
+  } finally {
+    db.close();
   }
 }
 
 export type ClientBackupData = {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   exportedAt?: string;
   textCardSettings?: TextCardStyle;
   links: Array<{
@@ -1280,7 +1651,7 @@ export type ClientBackupData = {
     thumbnail_url: string | null;
     image_fit: "cover" | "contain";
     text_content?: string | null;
-    display_mode?: "image" | "text";
+    display_mode?: "image" | "text" | "video";
     text_style?: TextCardStyle | null;
     media_id?: number | null;
     genre: string;
@@ -1368,15 +1739,19 @@ function normalizeBackupTextStyle(
 export async function importClientBackup(data: ClientBackupData) {
   if (
     !data ||
-    (data.version !== 1 && data.version !== 2) ||
+    (
+      data.version !== 1 &&
+      data.version !== 2 &&
+      data.version !== 3
+    ) ||
     !Array.isArray(data.links) ||
     !Array.isArray(data.genres) ||
-    (data.version === 2 && !Array.isArray(data.media))
+    (data.version !== 1 && !Array.isArray(data.media))
   ) {
     throw new Error("対応していないバックアップファイルです。");
   }
 
-  // IndexedDBトランザクション開始前に画像を変換する。
+  // IndexedDBトランザクション開始前にメディアを検証・変換する。
   const preparedMedia: Array<{
     oldId: number;
     blob: Blob;
@@ -1385,33 +1760,110 @@ export async function importClientBackup(data: ClientBackupData) {
     createdAt: string;
   }> = [];
 
-  if (data.version === 2) {
+  const mediaMimeById = new Map<number, string>();
+
+  if (data.version !== 1) {
     const seenIds = new Set<number>();
 
     for (const item of data.media ?? []) {
       if (
+        !item ||
         !Number.isSafeInteger(item.id) ||
         seenIds.has(item.id) ||
         typeof item.data !== "string" ||
-        !/^data:image\/(?:png|jpeg|gif|webp);base64,/.test(item.data) ||
         typeof item.filename !== "string"
       ) {
-        throw new Error("バックアップ内の画像データが不正です。");
+        throw new Error(
+          "バックアップ内のメディアデータが不正です。"
+        );
+      }
+
+      const isImage =
+        /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(
+          item.data
+        );
+
+      const videoPrefix = "data:video/mp4;base64,";
+      const isVideo = item.data.startsWith(videoPrefix);
+
+      if (!isImage && !isVideo) {
+        throw new Error(
+          "対応していないメディア形式です。"
+        );
+      }
+
+      if (isVideo) {
+        if (
+          data.version !== 3 ||
+          item.mime_type !== "video/mp4"
+        ) {
+          throw new Error(
+            "バックアップ内の動画形式が不正です。"
+          );
+        }
+
+        const maxBase64Length =
+          Math.ceil(MAX_BACKUP_VIDEO_SIZE / 3) * 4;
+
+        if (
+          item.data.length - videoPrefix.length >
+          maxBase64Length
+        ) {
+          throw new Error(
+            "20MBを超える動画が含まれています。"
+          );
+        }
+      } else if (item.mime_type === "video/mp4") {
+        throw new Error(
+          "メディアの種類が一致しません。"
+        );
+      }
+
+      const response = await fetch(item.data);
+
+      if (!response.ok) {
+        throw new Error(
+          "メディアの読み込みに失敗しました。"
+        );
+      }
+
+      const blob = await response.blob();
+
+      if (isVideo) {
+        if (blob.type !== "video/mp4") {
+          throw new Error(
+            "バックアップ内の動画形式が不正です。"
+          );
+        }
+
+        try {
+          await validateVideoMetadata(
+            new File(
+              [blob],
+              item.filename,
+              { type: "video/mp4" }
+            )
+          );
+        } catch (error) {
+          throw new Error(
+            item.filename + "：" +
+            (
+              error instanceof Error
+                ? error.message
+                : "動画を検証できませんでした。"
+            )
+          );
+        }
       }
 
       seenIds.add(item.id);
-
-      const response = await fetch(item.data);
-      const originalBlob = await response.blob();
-      const buffer = await originalBlob.arrayBuffer();
+      mediaMimeById.set(item.id, blob.type);
 
       preparedMedia.push({
         oldId: item.id,
-        blob: new Blob([buffer], {
-          type: originalBlob.type,
-        }),
+        blob,
         filename: item.filename,
-        mimeType: originalBlob.type,
+        mimeType: blob.type,
         createdAt:
           typeof item.created_at === "string"
             ? item.created_at
@@ -1420,27 +1872,89 @@ export async function importClientBackup(data: ClientBackupData) {
     }
   }
 
+  // カードとメディアの対応関係を登録前に確認する。
+  for (const link of data.links) {
+    if (!link || typeof link !== "object") {
+      throw new Error(
+        "バックアップ内のカードが不正です。"
+      );
+    }
+
+    const mediaMime =
+      data.version !== 1 && link.media_id != null
+        ? mediaMimeById.get(link.media_id)
+        : undefined;
+
+    if (
+      data.version !== 1 &&
+      link.media_id != null &&
+      !mediaMime
+    ) {
+      throw new Error(
+        "カードに対応するメディアがありません。"
+      );
+    }
+
+    if (
+      link.display_mode === "video" &&
+      mediaMime !== "video/mp4"
+    ) {
+      throw new Error(
+        "動画表示カードに対応するMP4がありません。"
+      );
+    }
+
+    if (
+      mediaMime === "video/mp4" &&
+      (
+        typeof link.url !== "string" ||
+        !link.url.trim() ||
+        typeof link.title !== "string"
+      )
+    ) {
+      throw new Error(
+        "動画カードのURLまたはタイトルが不正です。"
+      );
+    }
+  }
+
   const db = await getClientDb();
 
   const tx = db.transaction(
-    ["links", "genres", "media"],
+    ["links", "genres", "media", "linkIdSequence"],
     "readwrite"
   );
+
+  void tx.done.catch(() => {});
 
   try {
     const linksStore = tx.objectStore("links");
     const genresStore = tx.objectStore("genres");
     const mediaStore = tx.objectStore("media");
+    const sequenceStore =
+      tx.objectStore("linkIdSequence");
 
-    const existingLinks = await linksStore.getAll();
-    const existingGenres = await genresStore.getAll();
-    const existingMedia = await mediaStore.getAll();
+    const latestLink =
+      await linksStore.openKeyCursor(null, "prev");
+
+    const latestMedia =
+      await mediaStore.openKeyCursor(null, "prev");
+
+    const existingGenres =
+      await genresStore.getAll();
+
+    const sequence =
+      await sequenceStore.get("links");
 
     let nextId = Math.max(
       Date.now(),
-      ...existingLinks.map((item) => item.id + 1),
-      ...existingGenres.map((item) => item.id + 1),
-      ...existingMedia.map((item) => item.id + 1)
+      (latestLink?.primaryKey ?? 0) + 1,
+      (latestMedia?.primaryKey ?? 0) + 1,
+      sequence?.nextId ?? 0,
+      existingGenres.reduce(
+        (max, item) => Math.max(max, item.id + 1),
+        0
+      )
     );
 
     const genreNames = new Set(
@@ -1511,7 +2025,7 @@ if (
   typeof link.url !== "string" ||
   typeof link.title !== "string" ||
   (!link.url.trim() &&
-    !(data.version === 2 && link.media_id != null))
+    !(data.version !== 1 && link.media_id != null))
 ) {
   continue;
 }
@@ -1524,7 +2038,7 @@ if (
 
       let mediaId: number | null = null;
 
-      if (data.version === 2 && link.media_id != null) {
+      if (data.version !== 1 && link.media_id != null) {
         mediaId = mediaIdMap.get(link.media_id) ?? null;
 
         if (mediaId === null) {
@@ -1561,9 +2075,11 @@ if (
             ? link.text_content
             : null,
         display_mode:
-          link.display_mode === "text"
-            ? "text"
-            : "image",
+          link.display_mode === "video"
+            ? "video"
+            : link.display_mode === "text"
+              ? "text"
+              : "image",
 text_style: normalizeBackupTextStyle(link.text_style),
         media_id: mediaId,
         genre,
@@ -1586,6 +2102,11 @@ text_style: normalizeBackupTextStyle(link.text_style),
       addedLinks++;
     }
 
+    await sequenceStore.put({
+      key: "links",
+      nextId,
+    });
+
     await tx.done;
 
     return {
@@ -1594,15 +2115,14 @@ text_style: normalizeBackupTextStyle(link.text_style),
       addedMedia,
     };
   } catch (error) {
-    if (tx.objectStore("links").transaction) {
-      try {
-        tx.abort();
-      } catch {
-        // 既に終了したトランザクションは中断できない。
-      }
-    }
+    try {
+      tx.abort();
+    } catch {}
 
+    await tx.done.catch(() => {});
     throw error;
+  } finally {
+    db.close();
   }
 }
 
@@ -1638,7 +2158,12 @@ export async function insertClientMedia(
 
 export async function getClientMedia(id: number) {
   const db = await getClientDb();
-  return db.get("media", id);
+
+  try {
+    return await db.get("media", id);
+  } finally {
+    db.close();
+  }
 }
 
 export async function deleteClientMedia(id: number) {
@@ -1646,19 +2171,33 @@ export async function deleteClientMedia(id: number) {
   await db.delete("media", id);
 }
 
-export async function exportClientMediaBackup() {
+export async function* exportClientMediaBackup():
+  AsyncGenerator<
+    NonNullable<ClientBackupData["media"]>[number]
+  > {
   const db = await getClientDb();
-  const records = await db.getAll("media");
 
-  return Promise.all(
-    records.map(async (record) => {
+  try {
+    const ids = await db.getAllKeys("media");
+
+    for (const id of ids) {
+      const record = await db.get("media", id);
+
+      if (!record) {
+        throw new Error(
+          "書き出し中にメディアが見つからなくなりました。"
+        );
+      }
+
       const data = await new Promise<string>(
         (resolve, reject) => {
           const reader = new FileReader();
 
           reader.onload = () => {
             if (typeof reader.result !== "string") {
-              reject(new Error("画像の変換に失敗しました。"));
+              reject(new Error(
+                "メディアの変換に失敗しました。"
+              ));
               return;
             }
 
@@ -1666,20 +2205,24 @@ export async function exportClientMediaBackup() {
           };
 
           reader.onerror = () => {
-            reject(new Error("画像の読み込みに失敗しました。"));
+            reject(new Error(
+              "メディアの読み込みに失敗しました。"
+            ));
           };
 
           reader.readAsDataURL(record.blob);
         }
       );
 
-      return {
+      yield {
         id: record.id,
         data,
         filename: record.filename,
         mime_type: record.mime_type,
         created_at: record.created_at,
       };
-    })
-  );
+    }
+  } finally {
+    db.close();
+  }
 }

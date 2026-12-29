@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import type { LinkRecord } from "@/lib/types";
 import { openInBrowser } from "@/lib/open-browser";
 import TextThumbnail from "@/components/TextThumbnail";
+import VideoThumbnailFrame from "@/components/VideoThumbnailFrame";
 type GridSize = 1 | 4 | 9 | "Masonry";
 
 export default function RandomGrid({
@@ -127,7 +128,13 @@ onClick={(e) => {
 }}
 >
 
-<div className="gridThumbFrame">
+<VideoThumbnailFrame
+  className="gridThumbFrame"
+  videoClassName="gridThumb"
+  enabled={item.display_mode === "video"}
+  mediaId={item.media_id}
+  imageFit={item.image_fit}
+>
   {item.display_mode !== "text" &&
   item.thumbnail_url &&
   failedThumbnailUrls[item.id] !== item.thumbnail_url ? (
@@ -155,7 +162,7 @@ onClick={(e) => {
   className="gridNoThumb"
 />
   )}
-</div>
+</VideoThumbnailFrame>
 
                 <div className="gridCardBody">
                   

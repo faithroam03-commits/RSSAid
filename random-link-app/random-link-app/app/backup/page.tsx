@@ -6,12 +6,13 @@ import {
   getClientLinks,
   importClientBackup,
   importClientSharedGenre,
+  assertSharedGenreNoVideo,
   exportClientMediaBackup,
   type ClientBackupData,
   type ClientSharedGenreData,
 } from "@/lib/client-db";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { compareImages } from "@/lib/compare-images";
 import { extractGifCheckFrames } from "@/lib/extract-gif-check-frames";
@@ -45,6 +46,8 @@ async function readCheckApiResponse(
 }
 
 export default function BackupPage() {
+
+  const exportBackupRunningRef = useRef(false);
 
   const [backupTab, setBackupTab] =
   useState<"import" | "export">("import");
@@ -140,9 +143,13 @@ async function runImport() {
 const ok = window.confirm(
   `リンク ${importData.links.length}件、` +
   `ジャンル ${importData.genres.length}件、` +
-  `端末画像 ${importData.media?.length ?? 0}件を` +
+  `端末メディア（画像・動画） ${importData.media?.length ?? 0}件を` +
   `追加インポートします。\n\n` +
-  `既存データは削除されません。` +
+  `既存データは削除されません。\n\n` +
+  `【注意】通常バックアップではURLや画像・動画の` +
+  `安全性検査は行いません。\n` +
+  `ご自身が作成したバックアップファイルであることを` +
+  `確認してから取り込んでください。` +
   (importData.textCardSettings
     ? `\n\n全体のテキストカード表示設定は、` +
       `バックアップの設定に更新されます。`
@@ -244,21 +251,47 @@ setImportResult(
     return;
   }
 
-  const data = await exportClientGenre(shareGenre);
+  try {
+    const {
+      omittedVideoCount,
+      ...data
+    } = await exportClientGenre(shareGenre);
 
-if (data.links.length >= 50) {
-  const confirmed = window.confirm(
-    `共有ジャンル「${shareGenre}」には` +
-      `${data.links.length}件のカードがあります。\n\n` +
-      "JSONファイルの作成や保存に時間がかかる場合があります。\n" +
-      "処理中は画面を閉じないでください。\n\n" +
-      "書き出しを続けますか？"
-  );
+    if (
+      omittedVideoCount > 0 ||
+      data.links.length >= 50
+    ) {
+      const messages = [
+        "共有ジャンル「" + shareGenre + "」には" +
+        data.links.length + "件のカードがあります。",
+      ];
 
-  if (!confirmed) {
-    return;
-  }
-}
+      if (omittedVideoCount > 0) {
+        messages.push(
+          "動画が登録されているカード：" +
+          omittedVideoCount + "件\n" +
+          "MP4本体は共有対象外です。\n" +
+          "動画表示カードは画像表示で書き出します。\n" +
+          "共有元のカードと動画は変更されません。"
+        );
+      }
+
+      if (data.links.length >= 50) {
+        messages.push(
+          "JSONファイルの作成や保存に時間がかかる場合があります。\n" +
+          "処理中は画面を閉じないでください。"
+        );
+      }
+
+      if (
+        !window.confirm(
+          messages.join("\n\n") +
+          "\n\n書き出しを続けますか？"
+        )
+      ) {
+        return;
+      }
+    }
 
   const json = JSON.stringify(data, null, 2);
   const blob = new Blob([json], {
@@ -281,68 +314,189 @@ if (data.links.length >= 50) {
   a.click();
 
   URL.revokeObjectURL(url);
+
+  } catch (error) {
+    window.alert(
+      error instanceof Error
+        ? error.message
+        : "共有ジャンルの書き出しに失敗しました。"
+    );
+  }
   }
   
   async function exportBackup() {
-    const links = await getClientLinks();
-    const genres = await getClientGenreRecords();
-    const media = await exportClientMediaBackup();
+    if (exportBackupRunningRef.current) {
+      return;
+    }
 
-const savedFont = localStorage.getItem(
-  "randomLinkTextFont"
-);
+    exportBackupRunningRef.current = true;
 
-const backup: ClientBackupData = {
-  version: 2,
-  exportedAt: new Date().toISOString(),
+    try {
+      const links = await getClientLinks();
+      const genres = await getClientGenreRecords();
 
-  textCardSettings: {
-    backgroundColor:
-      localStorage.getItem(
-        "randomLinkTextBackgroundColor"
-      ) ?? "#eeeeee",
+      const mediaParts: BlobPart[] = [];
+      const mediaIds = new Set<number>();
+      const videoMediaIds = new Set<number>();
 
-    color:
-      localStorage.getItem(
-        "randomLinkTextColor"
-      ) ?? "#888888",
+      let mediaCount = 0;
 
-    fontFamily:
-      savedFont === "serif" ||
-      savedFont === "monospace"
-        ? savedFont
-        : "sans-serif",
+      for await (
+        const record of exportClientMediaBackup()
+      ) {
+        const isVideo =
+          record.mime_type === "video/mp4";
 
-    textAlign:
-      localStorage.getItem(
-        "randomLinkTextAlign"
-      ) === "left"
-        ? "left"
-        : "center",
-  },
+        if (
+          isVideo !==
+          record.data.startsWith(
+            "data:video/mp4;base64,"
+          )
+        ) {
+          throw new Error(
+            "動画データの形式が一致しません。"
+          );
+        }
 
-  links,
-  genres,
-  media,
-};
+        mediaIds.add(record.id);
 
-    const json = JSON.stringify(backup, null, 2);
-    const blob = new Blob([json], {
-      type: "application/json",
-    });
+        if (isVideo) {
+          videoMediaIds.add(record.id);
+        }
 
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
+        if (mediaCount > 0) {
+          mediaParts.push(",");
+        }
 
-    const date = new Date()
-      .toISOString()
-      .slice(0, 10);
+        // メディアを1件ずつJSONの断片に変換する。
+        mediaParts.push(
+          new Blob([JSON.stringify(record)])
+        );
 
-    a.href = url;
-    a.download = `random-link-backup-${date}.json`;
-    a.click();
+        mediaCount++;
+      }
 
-    URL.revokeObjectURL(url);
+      for (const link of links) {
+        if (
+          link.media_id != null &&
+          !mediaIds.has(link.media_id)
+        ) {
+          throw new Error(
+            "カード「" + link.title +
+            "」のメディアが見つかりません。"
+          );
+        }
+
+        if (
+          link.display_mode === "video" &&
+          (
+            link.media_id == null ||
+            !videoMediaIds.has(link.media_id)
+          )
+        ) {
+          throw new Error(
+            "カード「" + link.title +
+            "」の動画が見つかりません。"
+          );
+        }
+      }
+
+      const savedFont = localStorage.getItem(
+        "randomLinkTextFont"
+      );
+
+      const backup: Omit<
+        ClientBackupData,
+        "links" | "genres" | "media"
+      > = {
+        version: videoMediaIds.size > 0 ? 3 : 2,
+        exportedAt: new Date().toISOString(),
+
+        textCardSettings: {
+          backgroundColor:
+            localStorage.getItem(
+              "randomLinkTextBackgroundColor"
+            ) ?? "#eeeeee",
+
+          color:
+            localStorage.getItem(
+              "randomLinkTextColor"
+            ) ?? "#888888",
+
+          fontFamily:
+            savedFont === "serif" ||
+            savedFont === "monospace"
+              ? savedFont
+              : "sans-serif",
+
+          textAlign:
+            localStorage.getItem(
+              "randomLinkTextAlign"
+            ) === "left"
+              ? "left"
+              : "center",
+        },
+      };
+
+      // 巨大なJSON文字列を一度に生成しない。
+      const parts: BlobPart[] = [
+        JSON.stringify(backup).slice(0, -1),
+        ',"links":[',
+      ];
+
+      for (const [index, link] of links.entries()) {
+        parts.push(
+          new Blob([
+            index > 0 ? "," : "",
+            JSON.stringify(link),
+          ])
+        );
+      }
+
+      parts.push(
+        '],"genres":',
+        JSON.stringify(genres),
+        ',"media":['
+      );
+
+      for (const part of mediaParts) {
+        parts.push(part);
+      }
+
+      parts.push("]}");
+
+      const blob = new Blob(parts, {
+        type: "application/json",
+      });
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+
+      const date = new Date()
+        .toISOString()
+        .slice(0, 10);
+
+      a.href = url;
+      a.download =
+        "random-link-backup-" + date + ".json";
+
+      try {
+        a.click();
+      } finally {
+        window.setTimeout(() => {
+          URL.revokeObjectURL(url);
+        }, 1000);
+      }
+
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : "バックアップの書き出しに失敗しました。"
+      );
+    } finally {
+      exportBackupRunningRef.current = false;
+    }
   }
 
   async function selectSharedImportFile(
@@ -374,6 +528,17 @@ if (
 ) {
   throw new Error();
 }
+
+    try {
+      assertSharedGenreNoVideo(data);
+    } catch (error) {
+      setSharedImportError(
+        error instanceof Error
+          ? error.message
+          : "共有ジャンルには動画を含められません。"
+      );
+      return;
+    }
 
     setSharedImportData(data);
     setSharedImportGenreName(data.genreName.trim());
@@ -1870,10 +2035,14 @@ if (
 }
 
 if (
-  (data.version !== 1 && data.version !== 2) ||
+  (
+    data.version !== 1 &&
+    data.version !== 2 &&
+    data.version !== 3
+  ) ||
   !Array.isArray(data.links) ||
   !Array.isArray(data.genres) ||
-  (data.version === 2 && !Array.isArray(data.media))
+  (data.version !== 1 && !Array.isArray(data.media))
 ) {
   throw new Error();
 }
@@ -1935,6 +2104,20 @@ if (
   <p>
     Random LinkのバックアップJSONファイルを選択します。
   </p>
+
+  <div
+    className="notice"
+    style={{ marginBottom: 12 }}
+  >
+    <strong>
+      ご自身が作成したバックアップのみ取り込んでください。
+    </strong>
+
+    <p style={{ marginBottom: 0 }}>
+      通常バックアップはデータの復元・端末間移行を目的とした機能です。
+      URLや画像・動画の安全性検査は行いません。
+    </p>
+  </div>
 
   <input
     type="file"

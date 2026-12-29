@@ -10,6 +10,7 @@ import type { LinkRecord } from "@/lib/types";
 import { useRouter } from "next/navigation";
 import { openInBrowser } from "@/lib/open-browser";
 import TextThumbnail from "@/components/TextThumbnail";
+import VideoThumbnailFrame from "@/components/VideoThumbnailFrame";
 
 const GENRE_STORAGE_KEY = "randomLinkSlideshowGenre";
 const SPEED_STORAGE_KEY = "randomLinkSlideshowSpeed";
@@ -361,7 +362,75 @@ useEffect(() => {
           background: "#050505",
         }}
       >
-{currentItem?.display_mode !== "text" &&
+{currentItem?.display_mode === "video" &&
+  currentItem.media_id != null ? (
+  <button
+    type="button"
+    onClick={openCurrentItem}
+    aria-label={currentItem.title + "を開く"}
+    style={{
+      display: "block",
+      width: "100%",
+      height: "100%",
+      padding: 0,
+      border: "none",
+      background: "transparent",
+      color: "#fff",
+      fontSize: "clamp(18px, 4vw, 32px)",
+      fontWeight: 700,
+      cursor: "pointer",
+    }}
+  >
+    <VideoThumbnailFrame
+      key={currentItem.id}
+      enabled={true}
+      mediaId={currentItem.media_id}
+      imageFit="contain"
+      frameStyle={{
+        width: "100%",
+        height: "100%",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        overflow: "hidden",
+      }}
+    >
+      {currentItem.thumbnail_url &&
+        !(
+          failedThumbnail?.id === currentItem.id &&
+          failedThumbnail.url === currentItem.thumbnail_url
+        ) ? (
+        <img
+          src={getDisplayImageUrl(
+            currentItem.thumbnail_url
+          )}
+          alt={currentItem.title}
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (!currentItem.thumbnail_url) return;
+
+            setFailedThumbnail({
+              id: currentItem.id,
+              url: currentItem.thumbnail_url,
+            });
+          }}
+          style={{
+            display: "block",
+            width: "100%",
+            height: "100%",
+            objectFit: "contain",
+          }}
+        />
+      ) : (
+        <TextThumbnail
+          title={currentItem.title}
+          textContent={currentItem.text_content}
+          textStyle={currentItem.text_style}
+        />
+      )}
+    </VideoThumbnailFrame>
+  </button>
+) : currentItem?.display_mode !== "text" &&
   currentItem?.thumbnail_url &&
   !(
     failedThumbnail?.id === currentItem.id &&

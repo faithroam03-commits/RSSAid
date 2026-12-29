@@ -10,6 +10,11 @@ import {
 } from "@/lib/client-db";
 
 import { getDisplayImageUrl } from "@/lib/display-image-url";
+import {
+  createVideoThumbnailCandidates,
+  copyVideoFile,
+  type VideoThumbnailResult,
+} from "@/lib/video-thumbnail";
 import { downloadThumbnail } from "@/lib/download-thumbnail";
 import { useDownloadToast } from "@/components/DownloadToastProvider";
 import { saveThumbnailHistory } from "@/lib/thumbnail-history";
@@ -55,7 +60,175 @@ const [imageFit, setImageFit] = useState<"cover" | "contain">("contain");
   const [showGenreAdd, setShowGenreAdd] = useState(false);
   const [newGenre, setNewGenre] = useState("");
 
+  const [selectedVideo, setSelectedVideo] =
+    useState<(VideoThumbnailResult & {
+      file: File;
+      selectedIndex: number;
+    }) | null>(null);
+
+  const [videoDisplayMode, setVideoDisplayMode] =
+    useState<"video" | "image">("video");
+
+  const [videoPreviewUrl, setVideoPreviewUrl] =
+    useState("");
+
+  const [videoProcessing, setVideoProcessing] =
+    useState(false);
+
+  const [videoError, setVideoError] =
+    useState<string | null>(null);
+
+  const videoTaskRef =
+    useRef<AbortController | null>(null);
+
+  const previousImageRef = useRef<{
+    thumbnail: string;
+    candidates: string[];
+  } | null>(null);
+
+  const selectedVideoFile = selectedVideo?.file;
+
+  useEffect(() => {
+    if (!selectedVideoFile) {
+      setVideoPreviewUrl("");
+      return;
+    }
+
+    const objectUrl =
+      URL.createObjectURL(selectedVideoFile);
+
+    setVideoPreviewUrl(objectUrl);
+
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [selectedVideoFile]);
+
+  useEffect(() => {
+    return () => {
+      videoTaskRef.current?.abort();
+      videoTaskRef.current = null;
+    };
+  }, []);
+
+  function cancelVideoTask() {
+    videoTaskRef.current?.abort();
+    videoTaskRef.current = null;
+    setVideoProcessing(false);
+  }
+
+  function resetVideoSelection(
+    restorePrevious = false
+  ) {
+    cancelVideoTask();
+
+    if (restorePrevious && previousImageRef.current) {
+      setThumbnailUrl(
+        previousImageRef.current.thumbnail
+      );
+      setCandidates(
+        previousImageRef.current.candidates
+      );
+    }
+
+    previousImageRef.current = null;
+    setSelectedVideo(null);
+    setVideoDisplayMode("video");
+    setVideoError(null);
+  }
+
+  async function prepareVideo(file: File) {
+    if (busy || videoTaskRef.current) return;
+
+    const controller = new AbortController();
+
+    videoTaskRef.current = controller;
+    setVideoProcessing(true);
+    setVideoError(null);
+
+    try {
+      // 再生成時はプレビューが画面から
+      // 外れるまで待つ。
+      if (selectedVideo) {
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => resolve());
+          });
+        });
+      }
+
+      if (controller.signal.aborted) return;
+
+      const preparedFile =
+        selectedVideo?.file === file
+          ? file
+          : await copyVideoFile(file);
+
+      if (
+        controller.signal.aborted ||
+        videoTaskRef.current !== controller
+      ) {
+        return;
+      }
+
+      const result =
+        await createVideoThumbnailCandidates(
+          preparedFile,
+          controller.signal,
+          selectedVideo &&
+          selectedVideo.file === preparedFile
+            ? selectedVideo.positions
+            : []
+        );
+
+      if (
+        controller.signal.aborted ||
+        videoTaskRef.current !== controller
+      ) {
+        return;
+      }
+
+      if (!selectedVideo) {
+        previousImageRef.current = {
+          thumbnail: thumbnailUrl,
+          candidates,
+        };
+      }
+
+      if (selectedVideo?.file !== file) {
+        setVideoDisplayMode("video");
+      }
+
+      setSelectedVideo({
+        ...result,
+        file: preparedFile,
+        selectedIndex: 0,
+      });
+
+      setCandidates(result.candidates);
+      setThumbnailUrl(result.candidates[0] ?? "");
+      setPreviewReady(true);
+    } catch (error) {
+      if (
+        !controller.signal.aborted &&
+        videoTaskRef.current === controller
+      ) {
+        setVideoError(
+          error instanceof Error
+            ? error.message
+            : "動画の処理に失敗しました。"
+        );
+      }
+    } finally {
+      if (videoTaskRef.current === controller) {
+        videoTaskRef.current = null;
+        setVideoProcessing(false);
+      }
+    }
+  }
+
   function clearInput() {
+  resetVideoSelection();
   setUrl("");
   setTitle("");
   setThumbnailUrl("");
@@ -70,6 +243,7 @@ const [imageFit, setImageFit] = useState<"cover" | "contain">("contain");
   setTitle("");
   }
   function changeUrl(value: string) {
+  resetVideoSelection();
   setUrl(value);
   setTitle("");
   setThumbnailUrl("");
@@ -180,6 +354,8 @@ async function uploadThumbnail(
 }
   
 async function fetchMetadata() {
+  if (videoTaskRef.current) return;
+  resetVideoSelection(true);
   
   if (!url.trim()) {
     setError("URLを入力してください。");
@@ -289,6 +465,10 @@ setManualMode(true);
   
 async function submit(e: FormEvent) {
   e.preventDefault();
+
+  if (busy || videoTaskRef.current) {
+    return;
+  }
 setBusy(true);
 setError(null);
 setMessage(null);
@@ -349,6 +529,10 @@ const insertedId = await insertClientLink({
   title,
   thumbnailUrl,
   imageFit,
+  videoFile: selectedVideo?.file,
+  displayMode: selectedVideo
+    ? videoDisplayMode
+    : undefined,
   genre: finalGenre,
   showInAll: showInAll ? 1 : 0,
   showInGenre: showInGenre ? 1 : 0,
@@ -399,10 +583,12 @@ if (
     const folder = await getDownloadFolder();
 
     if (folder) {
-      const candidateNumber = Math.max(
+      const candidateNumber = selectedVideo
+    ? selectedVideo.selectedIndex + 1
+    : Math.max(
         1,
         candidates.findIndex(
-          (candidate) => candidate === thumbnailUrl
+          (src) => src === thumbnailUrl
         ) + 1
       );
 
@@ -511,7 +697,7 @@ router.push(`/?genre=${encodeURIComponent(finalGenre)}`);
 <button
   type="button"
   className={`btn ${previewReady ? "" : "primary"}`}
-  disabled={busy}
+  disabled={busy || videoProcessing}
   onClick={fetchMetadata}
 >
   {busy ? "情報を取得中..." : "情報を取得"}
@@ -573,7 +759,13 @@ router.push(`/?genre=${encodeURIComponent(finalGenre)}`);
 
 {thumbnailUrl && (
   <div style={{ marginTop: 16 }}>
-    <div className="small">取得したサムネイル</div>
+    <div className="small">
+      {selectedVideo
+        ? videoDisplayMode === "video"
+          ? "動画プレビュー"
+          : "選択したサムネイル"
+        : "取得したサムネイル"}
+    </div>
 
     <div
       style={{
@@ -585,6 +777,30 @@ router.push(`/?genre=${encodeURIComponent(finalGenre)}`);
         marginTop: 8,
       }}
     >
+      {selectedVideo &&
+      videoDisplayMode === "video" &&
+      videoPreviewUrl &&
+      !videoProcessing ? (
+        <video
+          src={videoPreviewUrl}
+          autoPlay
+          muted
+          loop
+          playsInline
+          onError={() => {
+            setVideoDisplayMode("image");
+            setVideoError(
+              "動画プレビューを再生できませんでした。"
+            );
+          }}
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: imageFit,
+            display: "block",
+          }}
+        />
+      ) : (
       <img
         src={getDisplayImageUrl(thumbnailUrl)}
         alt=""
@@ -595,6 +811,7 @@ router.push(`/?genre=${encodeURIComponent(finalGenre)}`);
           display: "block",
         }}
       />
+      )}
 
       <button
         type="button"
@@ -618,10 +835,14 @@ pendingDownloadRef.current = pendingDownload;
 showToast("loading", "画像を保存中…");
 
   try {
-const candidateNumber = Math.max(
-  1,
-  candidates.findIndex((src) => src === thumbnailUrl) + 1
-);
+const candidateNumber = selectedVideo
+    ? selectedVideo.selectedIndex + 1
+    : Math.max(
+        1,
+        candidates.findIndex(
+          (src) => src === thumbnailUrl
+        ) + 1
+      );
 
 if (preDownloadRef.current?.url !== url) {
   preDownloadRef.current = {
@@ -712,7 +933,7 @@ if (
   <button
     type="submit"
     className="btn primary"
-    disabled={busy}
+    disabled={busy || videoProcessing}
   >
     URLを登録
   </button>
@@ -854,27 +1075,169 @@ if (
     type="file"
     accept="image/*"
     onChange={uploadThumbnail}
-    disabled={busy}
+    disabled={
+      busy ||
+      videoProcessing ||
+      selectedVideo !== null
+    }
     style={{ display: "none" }}
   />
 </label>
         
 
+<label
+  className="btn"
+  style={{ marginTop: 16 }}
+>
+  端末から動画を選択
+  <input
+    type="file"
+    accept="video/mp4,.mp4"
+    disabled={busy || videoProcessing}
+    onChange={(e) => {
+      const input = e.currentTarget;
+      const file = input.files?.[0];
+
+      if (file) {
+        void prepareVideo(file).finally(() => {
+          if (input.files?.[0] === file) {
+            input.value = "";
+          }
+        });
+      }
+    }}
+    style={{ display: "none" }}
+  />
+</label>
+
+{videoProcessing && (
+  <div style={{ marginTop: 12 }}>
+    <p className="small" role="status">
+      動画情報・サムネイルを取得中...
+    </p>
+    <button
+      type="button"
+      className="btn"
+      onClick={cancelVideoTask}
+    >
+      処理を中止
+    </button>
+  </div>
+)}
+
+{videoError && (
+  <div className="error" role="alert">
+    {videoError}
+  </div>
+)}
+
+{selectedVideo && (
+  <div style={{ marginTop: 16 }}>
+    <p className="small">
+      {selectedVideo.file.name}
+      <br />
+      {selectedVideo.duration.toFixed(1)}秒
+      ／
+      {(selectedVideo.file.size / 1024 / 1024).toFixed(2)}MB
+      ／
+      {selectedVideo.width}×{selectedVideo.height}
+    </p>
+
+    <div style={{ display: "grid", gap: 8 }}>
+      <label style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+      }}>
+        <input
+          type="radio"
+          name="videoDisplayMode"
+          style={{
+            width: "auto",
+            flexShrink: 0,
+            margin: 0,
+          }}
+          checked={videoDisplayMode === "video"}
+          disabled={busy || videoProcessing}
+          onChange={() => setVideoDisplayMode("video")}
+        />
+        動画表示
+      </label>
+
+      <label style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+      }}>
+        <input
+          type="radio"
+          name="videoDisplayMode"
+          style={{
+            width: "auto",
+            flexShrink: 0,
+            margin: 0,
+          }}
+          checked={videoDisplayMode === "image"}
+          disabled={busy || videoProcessing}
+          onChange={() => setVideoDisplayMode("image")}
+        />
+        静止画サムネイル表示
+      </label>
+    </div>
+
+    <div className="actions">
+      <button
+        type="button"
+        className="btn danger"
+        disabled={busy || videoProcessing}
+        onClick={() => resetVideoSelection(true)}
+      >
+        動画選択を解除
+      </button>
+    </div>
+
+
+  </div>
+)}
+
 {candidates.length > 0 && (
   <div style={{ marginTop: 20 }}>
     <h2>画像候補</h2>
 
+    {selectedVideo && (
+      <p className="small">
+        取得位置：
+        {selectedVideo.positions
+          .map((position) => position.toFixed(1) + "秒")
+          .join(" ／ ")}
+      </p>
+    )}
+
     <div className="image-grid">
-      {candidates.map((src) => (
+      {candidates.map((src, index) => (
         <button
-          key={src}
+          key={index}
           type="button"
           className={
-            thumbnailUrl === src
+            (selectedVideo
+              ? selectedVideo.selectedIndex === index
+              : thumbnailUrl === src)
             ? "image-choice selected"
             : "image-choice"
           }
-          onClick={() => setThumbnailUrl(src)}
+          disabled={busy || videoProcessing}
+          onClick={() => {
+            setThumbnailUrl(src);
+
+            setSelectedVideo((current) =>
+              current
+                ? {
+                    ...current,
+                    selectedIndex: index,
+                  }
+                : current
+            );
+          }}
         >
           <img
             src={getDisplayImageUrl(src)}
@@ -884,6 +1247,23 @@ if (
         </button>
       ))}
     </div>
+
+    {selectedVideo && (
+      <div className="actions" style={{ marginTop: 16 }}>
+        <button
+          type="button"
+          className="btn"
+          disabled={busy || videoProcessing}
+          onClick={() => {
+            void prepareVideo(selectedVideo.file);
+          }}
+        >
+          {videoProcessing
+            ? "サムネイル候補を再生成中..."
+            : "サムネイル候補を再生成"}
+        </button>
+      </div>
+    )}
   </div>
 )}
     

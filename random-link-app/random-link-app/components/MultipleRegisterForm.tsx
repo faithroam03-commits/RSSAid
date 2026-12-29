@@ -1,7 +1,15 @@
 
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
+
+import VideoThumbnailFrame from "@/components/VideoThumbnailFrame";
+import {
+  createVideoThumbnailCandidates,
+  copyVideoFile,
+  validateVideoFile,
+  type VideoThumbnailResult,
+} from "@/lib/video-thumbnail";
 import {
   insertClientLink,
   reserveClientLinkId,
@@ -18,6 +26,18 @@ type Props = {
   initialTitle?: string;
 };
 
+type BulkVideoSelection =
+  VideoThumbnailResult & {
+    file: File;
+    displayMode: "video" | "image";
+    selectedIndex: number;
+    previous: {
+      thumbnailUrl: string;
+      candidates: string[];
+      showAllCandidates: boolean;
+    };
+  };
+
 type UrlItem = {
   number: number;
   value: string;
@@ -27,6 +47,8 @@ type UrlItem = {
   imageFit: "cover" | "contain";
   candidates: string[];
   showAllCandidates: boolean;
+  video?: BulkVideoSelection;
+  videoError?: string;
   genre: string;
   showInAll: boolean;
   showInGenre: boolean;
@@ -44,6 +66,7 @@ type UrlItem = {
 };
 
 const MAX_URLS = 100;
+const MAX_BULK_VIDEO_BYTES = 100 * 1024 * 1024;
 
 function isValidHttpUrl(value: string): boolean {
   try {
@@ -332,6 +355,25 @@ const [availableGenres, setAvailableGenres] = useState(genres);
   const [showGenreAdd, setShowGenreAdd] = useState(false);
   const [newGenre, setNewGenre] = useState("");
   const [items, setItems] = useState<UrlItem[]>([]);
+
+  const [videoProcessingNumber, setVideoProcessingNumber] =
+    useState<number | null>(null);
+
+  const videoTaskRef = useRef<{
+    number: number;
+    controller: AbortController;
+  } | null>(null);
+
+  const selectedVideoBytes = items.reduce(
+    (total, item) =>
+      total +
+      (
+        item.saveStatus !== "saved"
+          ? item.video?.file.size ?? 0
+          : 0
+      ),
+    0
+  );
   const [error, setError] = useState("");
   const [saveNotice, setSaveNotice] = useState("");
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -365,11 +407,244 @@ const pendingDownloadsRef =
   useRef<Map<number, Promise<void>>>(new Map());
 const { showToast } = useDownloadToast();
 
+useEffect(() => {
+  return () => {
+    videoTaskRef.current?.controller.abort();
+    videoTaskRef.current = null;
+  };
+}, []);
+
+function resetBulkVideoTask() {
+  videoTaskRef.current?.controller.abort();
+  videoTaskRef.current = null;
+  setVideoProcessingNumber(null);
+}
+
+function setBulkVideoError(
+  target: UrlItem,
+  message?: string
+) {
+  setItems((prev) =>
+    prev.map((item) =>
+      item.number === target.number &&
+      item.value === target.value &&
+      item.saveStatus !== "saved"
+        ? { ...item, videoError: message }
+        : item
+    )
+  );
+}
+
+async function prepareBulkVideo(
+  item: UrlItem,
+  file: File
+) {
+  if (
+    isFetching ||
+    isSaving ||
+    isCheckingSafety ||
+    videoTaskRef.current ||
+    !item.valid ||
+    item.safetyStatus === "unsafe" ||
+    item.saveStatus === "saved"
+  ) {
+    return;
+  }
+
+  const controller = new AbortController();
+
+  videoTaskRef.current = {
+    number: item.number,
+    controller,
+  };
+
+  setVideoProcessingNumber(item.number);
+  setBulkVideoError(item);
+
+  try {
+    validateVideoFile(file);
+
+    const otherBytes = items.reduce(
+      (total, current) =>
+        total +
+        (
+          current.number !== item.number &&
+          current.saveStatus !== "saved"
+            ? current.video?.file.size ?? 0
+            : 0
+        ),
+      0
+    );
+
+    if (
+      otherBytes + file.size >
+      MAX_BULK_VIDEO_BYTES
+    ) {
+      throw new Error(
+        "未登録動画の合計容量は100MBまでです。"
+      );
+    }
+
+    // 他の動画プレビューを停止してから生成する。
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
+
+    if (controller.signal.aborted) return;
+
+    const preparedFile =
+      item.video?.file === file
+        ? file
+        : await copyVideoFile(file);
+
+    if (controller.signal.aborted) return;
+
+    const result =
+      await createVideoThumbnailCandidates(
+        preparedFile,
+        controller.signal,
+        item.video?.file === preparedFile
+          ? item.video.positions
+          : []
+      );
+
+    if (
+      controller.signal.aborted ||
+      videoTaskRef.current?.controller !== controller
+    ) {
+      return;
+    }
+
+    setItems((prev) =>
+      prev.map((current) => {
+        if (
+          current.number !== item.number ||
+          current.value !== item.value ||
+          current.saveStatus === "saved"
+        ) {
+          return current;
+        }
+
+        const previous =
+          current.video?.previous ?? {
+            thumbnailUrl: current.thumbnailUrl,
+            candidates: current.candidates,
+            showAllCandidates:
+              current.showAllCandidates,
+          };
+
+        const displayMode =
+          current.video?.file === preparedFile
+            ? current.video.displayMode
+            : "video";
+
+        return {
+          ...current,
+          thumbnailUrl: result.candidates[0] ?? "",
+          candidates: result.candidates,
+          showAllCandidates: false,
+          videoError: undefined,
+          video: {
+            ...result,
+            file: preparedFile,
+            displayMode,
+            selectedIndex: 0,
+            previous,
+          },
+        };
+      })
+    );
+  } catch (error) {
+    if (
+      !controller.signal.aborted &&
+      videoTaskRef.current?.controller === controller
+    ) {
+      setBulkVideoError(
+        item,
+        error instanceof Error
+          ? error.message
+          : "動画処理に失敗しました。"
+      );
+    }
+  } finally {
+    if (
+      videoTaskRef.current?.controller === controller
+    ) {
+      videoTaskRef.current = null;
+      setVideoProcessingNumber(null);
+    }
+  }
+}
+
+function changeBulkVideoMode(
+  number: number,
+  mode: "video" | "image"
+) {
+  if (
+    isSaving ||
+    isCheckingSafety ||
+    videoTaskRef.current
+  ) {
+    return;
+  }
+
+  setItems((prev) =>
+    prev.map((item) =>
+      item.number === number &&
+      item.video &&
+      item.saveStatus !== "saved"
+        ? {
+            ...item,
+            video: {
+              ...item.video,
+              displayMode: mode,
+            },
+          }
+        : item
+    )
+  );
+}
+
+function removeBulkVideo(number: number) {
+  if (
+    isSaving ||
+    isCheckingSafety ||
+    videoTaskRef.current
+  ) {
+    return;
+  }
+
+  setItems((prev) =>
+    prev.map((item) =>
+      item.number === number &&
+      item.video &&
+      item.saveStatus !== "saved"
+        ? {
+            ...item,
+            ...item.video.previous,
+            video: undefined,
+            videoError: undefined,
+          }
+        : item
+    )
+  );
+}
+
     async function handleThumbnailFile(
     number: number,
     file: File | undefined
   ) {
-    if (!file || isSaving || isCheckingSafety) {
+    if (
+      !file ||
+      isSaving ||
+      isCheckingSafety ||
+      videoTaskRef.current ||
+      items.some(
+        (item) => item.number === number && item.video
+      )
+    ) {
       return;
     }
 
@@ -379,7 +654,8 @@ const { showToast } = useDownloadToast();
       setItems((prev) =>
         prev.map((item) =>
           item.number === number &&
-          item.saveStatus !== "saved"
+          item.saveStatus !== "saved" &&
+          !item.video
             ? { ...item, thumbnailUrl }
             : item
         )
@@ -676,6 +952,7 @@ const nextItems: UrlItem[] = expandedLines.map(
 
 preDownloadIdsRef.current.clear();
 
+resetBulkVideoTask();
 setItems(nextItems);
 setError("");
 setHasLoaded(true);
@@ -733,6 +1010,7 @@ async function prepareAutoDownload(
 }
 
 async function handleRequestSave() {
+  if (videoTaskRef.current) return;
   if (
     !hasLoaded ||
     isFetching ||
@@ -810,6 +1088,7 @@ async function handleRequestSave() {
 }
 
 async function handleConfirmExclude() {
+  if (videoTaskRef.current) return;
   if (
     !showExcludeConfirm ||
     isFetching ||
@@ -944,6 +1223,8 @@ const insertedId = await insertClientLink({
   url: item.value,
   title: item.title.trim(),
   thumbnailUrl: item.thumbnailUrl,
+  videoFile: item.video?.file,
+  displayMode: item.video?.displayMode,
   genre: item.genre,
   imageFit: item.imageFit,
   showInAll: item.showInAll ? 1 : 0,
@@ -976,13 +1257,15 @@ if (autoDownloadEnabled && !item.thumbnailUrl.trim()) {
   autoDownloadFolder
 ) {
   try {
-    const candidateNumber = Math.max(
-      1,
-      item.candidates.findIndex(
-        (candidate) =>
-          candidate === item.thumbnailUrl
-      ) + 1
-    );
+    const candidateNumber = item.video
+    ? item.video.selectedIndex + 1
+    : Math.max(
+        1,
+        item.candidates.findIndex(
+          (candidate) =>
+            candidate === item.thumbnailUrl
+        ) + 1
+      );
 
     const result = await downloadThumbnail(
       getDisplayImageUrl(item.thumbnailUrl),
@@ -1035,7 +1318,12 @@ if (autoDownloadEnabled && !item.thumbnailUrl.trim()) {
         setItems((prev) =>
           prev.map((current) =>
             current.number === item.number
-              ? { ...current, saveStatus: "saved" }
+              ? {
+                  ...current,
+                  saveStatus: "saved",
+                  video: undefined,
+                  videoError: undefined,
+                }
               : current
           )
         );
@@ -1442,7 +1730,13 @@ setItems((prev) =>
       <input
   type="url"
   value={item.thumbnailUrl}
-  disabled={isSaving || isCheckingSafety || item.saveStatus === "saved"}
+  disabled={
+    isSaving ||
+    isCheckingSafety ||
+    item.saveStatus === "saved" ||
+    videoProcessingNumber !== null ||
+    Boolean(item.video)
+  }
   onChange={(e) => {
           const nextUrl = e.target.value;
 
@@ -1535,7 +1829,11 @@ setItems((prev) =>
 {(item.status === "ready" ||
   item.status === "metadata_error") && item.thumbnailUrl && (
       <div style={{ marginTop: 12 }}>
-        <p>選択中のサムネイル</p>
+        <p>
+          {item.video?.displayMode === "video"
+            ? "動画プレビュー"
+            : "選択中のサムネイル"}
+        </p>
         <div
           style={{
             position: "relative",
@@ -1543,6 +1841,20 @@ setItems((prev) =>
             height: 180,
           }}
         >
+          <VideoThumbnailFrame
+            enabled={
+              item.video?.displayMode === "video" &&
+              videoProcessingNumber === null &&
+              !isSaving &&
+              !isCheckingSafety
+            }
+            localFile={item.video?.file}
+            imageFit={item.imageFit}
+            frameStyle={{
+              width: "100%",
+              height: "100%",
+            }}
+          >
           <img
             src={item.thumbnailUrl}
             alt="選択中のサムネイル"
@@ -1553,6 +1865,7 @@ setItems((prev) =>
               display: "block",
             }}
           />
+          </VideoThumbnailFrame>
 
           <button
             type="button"
@@ -1579,12 +1892,15 @@ pendingDownloadsRef.current.set(
 showToast("loading", `No.${item.number}の画像を保存中…`);
 
   try {
-const candidateNumber = Math.max(
-  1,
-  item.candidates.findIndex(
-    (candidate) => candidate === item.thumbnailUrl
-  ) + 1
-);
+const candidateNumber = item.video
+    ? item.video.selectedIndex + 1
+    : Math.max(
+        1,
+        item.candidates.findIndex(
+          (candidate) =>
+            candidate === item.thumbnailUrl
+        ) + 1
+      );
 
     let preDownload =
       preDownloadIdsRef.current.get(item.number);
@@ -1868,12 +2184,52 @@ if (
         disabled={
           isSaving ||
           isCheckingSafety ||
-          item.saveStatus === "saved"
+          item.saveStatus === "saved" ||
+          videoProcessingNumber !== null ||
+          Boolean(item.video)
         }
         onChange={(e) => {
           const file = e.target.files?.[0];
           void handleThumbnailFile(item.number, file);
           e.target.value = "";
+        }}
+        style={{ display: "none" }}
+      />
+    </label>
+
+    <label
+      className="btn"
+      style={{
+        padding: "10px 12px",
+        fontSize: 14,
+        whiteSpace: "nowrap",
+      }}
+    >
+      端末から動画を選択
+      <input
+        type="file"
+        accept="video/mp4,.mp4"
+        disabled={
+          isFetching ||
+          isSaving ||
+          isCheckingSafety ||
+          videoProcessingNumber !== null ||
+          item.saveStatus === "saved" ||
+          !item.valid ||
+          item.safetyStatus === "unsafe"
+        }
+        onChange={(e) => {
+          const input = e.currentTarget;
+          const file = input.files?.[0];
+
+          if (file) {
+            void prepareBulkVideo(item, file)
+              .finally(() => {
+                if (input.files?.[0] === file) {
+                  input.value = "";
+                }
+              });
+          }
         }}
         style={{ display: "none" }}
       />
@@ -1897,11 +2253,128 @@ if (
       )}
   </div>
 )}
+{videoProcessingNumber === item.number && (
+  <div style={{ marginTop: 12 }}>
+    <p className="small" role="status">
+      動画情報・サムネイルを取得中...
+    </p>
+    <button
+      type="button"
+      className="btn"
+      onClick={() =>
+        videoTaskRef.current?.controller.abort()
+      }
+    >
+      処理を中止
+    </button>
+  </div>
+)}
+
+{item.videoError && (
+  <p className="error" role="alert">
+    {item.videoError}
+  </p>
+)}
+
+{item.video && (
+  <div style={{ marginTop: 12 }}>
+    <p className="small">
+      {item.video.file.name}
+      <br />
+      {item.video.duration.toFixed(1)}秒
+      ／
+      {(item.video.file.size / 1024 / 1024).toFixed(2)}MB
+      ／
+      {item.video.width}×{item.video.height}
+    </p>
+
+    <div style={{ display: "grid", gap: 8 }}>
+      <label style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+      }}>
+        <input
+          type="radio"
+          name={"bulk-video-display-" + item.number}
+          checked={item.video.displayMode === "video"}
+          disabled={
+            isSaving ||
+            isCheckingSafety ||
+            videoProcessingNumber !== null ||
+            item.saveStatus === "saved"
+          }
+          onChange={() =>
+            changeBulkVideoMode(item.number, "video")
+          }
+          style={{
+            width: "auto",
+            flexShrink: 0,
+            margin: 0,
+          }}
+        />
+        動画表示
+      </label>
+
+      <label style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+      }}>
+        <input
+          type="radio"
+          name={"bulk-video-display-" + item.number}
+          checked={item.video.displayMode === "image"}
+          disabled={
+            isSaving ||
+            isCheckingSafety ||
+            videoProcessingNumber !== null ||
+            item.saveStatus === "saved"
+          }
+          onChange={() =>
+            changeBulkVideoMode(item.number, "image")
+          }
+          style={{
+            width: "auto",
+            flexShrink: 0,
+            margin: 0,
+          }}
+        />
+        静止画サムネイル表示
+      </label>
+    </div>
+
+    <button
+      type="button"
+      className="btn danger"
+      style={{ marginTop: 12 }}
+      disabled={
+        isSaving ||
+        isCheckingSafety ||
+        videoProcessingNumber !== null ||
+        item.saveStatus === "saved"
+      }
+      onClick={() => removeBulkVideo(item.number)}
+    >
+      動画選択を解除
+    </button>
+  </div>
+)}
+
 {(item.status === "ready" ||
   item.status === "metadata_error") &&
   item.candidates.length > 0 && (
     <div>
       <p>サムネイル候補（タップして選択）</p>
+
+      {item.video && (
+        <p className="small">
+          取得位置：
+          {item.video.positions
+            .map((position) => position.toFixed(1) + "秒")
+            .join(" ／ ")}
+        </p>
+      )}
 
       <div
         style={{
@@ -1921,7 +2394,18 @@ if (
               setItems((prev) =>
                 prev.map((current) =>
                   current.number === item.number
-                    ? { ...current, thumbnailUrl: candidate }
+                    ? {
+                        ...current,
+                        thumbnailUrl: candidate,
+                        ...(current.video
+                          ? {
+                              video: {
+                                ...current.video,
+                                selectedIndex: index,
+                              },
+                            }
+                          : {}),
+                      }
                     : current
                 )
               )
@@ -1929,7 +2413,9 @@ if (
             style={{
               padding: 6,
               border:
-                item.thumbnailUrl === candidate
+                (item.video
+                  ? item.video.selectedIndex === index
+                  : item.thumbnailUrl === candidate)
                   ? "3px solid #2563eb"
                   : "1px solid #ccc",
               borderRadius: 8,
@@ -1949,6 +2435,33 @@ if (
           </button>
         ))}
       </div>
+
+      {item.video && (
+        <button
+          type="button"
+          className="btn"
+          style={{ marginTop: 12 }}
+          disabled={
+            isFetching ||
+            isSaving ||
+            isCheckingSafety ||
+            videoProcessingNumber !== null ||
+            item.saveStatus === "saved"
+          }
+          onClick={() => {
+            if (item.video) {
+              void prepareBulkVideo(
+                item,
+                item.video.file
+              );
+            }
+          }}
+        >
+          {videoProcessingNumber === item.number
+            ? "サムネイル候補を再生成中..."
+            : "サムネイル候補を再生成"}
+        </button>
+      )}
 
       {item.candidates.length > 4 && (
   <button
@@ -2049,11 +2562,24 @@ if (
   <button
     type="button"
     className="btn primary"
-    disabled={isFetching || isSaving || isCheckingSafety}
+    disabled={
+      isFetching ||
+      isSaving ||
+      isCheckingSafety ||
+      videoProcessingNumber !== null
+    }
     onClick={handleRequestSave}
   >
     URLを登録
   </button>
+)}
+
+{hasLoaded && selectedVideoBytes > 0 && (
+  <p className="small">
+    選択中の未登録動画：
+    {(selectedVideoBytes / 1024 / 1024).toFixed(2)}
+    MB ／ 100MB
+  </p>
 )}
 
 {saveNotice && hasLoaded && (

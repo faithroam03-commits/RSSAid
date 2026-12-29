@@ -1,15 +1,22 @@
 "use client";
 
-import { FormEvent, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { LinkRecord, TextCardStyle } from "@/lib/types";
 import {
   deleteClientLink,
+  getClientMedia,
   insertClientGenre,
   updateClientLink,
 } from "@/lib/client-db";
 
 import { getDisplayImageUrl } from "@/lib/display-image-url";
+import VideoThumbnailFrame from "@/components/VideoThumbnailFrame";
+import {
+  copyVideoFile,
+  createVideoThumbnailCandidates,
+  type VideoThumbnailResult,
+} from "@/lib/video-thumbnail";
 import { downloadThumbnail } from "@/lib/download-thumbnail";
 import { useDownloadToast } from "@/components/DownloadToastProvider";
 
@@ -34,7 +41,7 @@ export default function EditLinkForm({
   const [textContent, setTextContent] = useState(
   item.text_content ?? ""
 );
-  const [displayMode, setDisplayMode] = useState<"image" | "text">(
+  const [displayMode, setDisplayMode] = useState<"image" | "text" | "video">(
   item.display_mode ?? "image"
 );
 const [useDefaultTextStyle, setUseDefaultTextStyle] = useState(
@@ -63,98 +70,352 @@ const [showInGenre, setShowInGenre] = useState(
   const [error, setError] = useState<string | null>(null);
   const downloadRunningRef = useRef(false);
 
-async function uploadThumbnail(
-  e: React.ChangeEvent<HTMLInputElement>
-) {
-  const file = e.target.files?.[0];
-  if (!file) return;
+  const [existingVideo, setExistingVideo] =
+    useState<File | null>(null);
 
-  if (!file.type.startsWith("image/")) {
-    setError("画像ファイルを選択してください。");
-    return;
-  }
+  const [videoChange, setVideoChange] =
+    useState<File | null | undefined>(undefined);
 
-  setError(null);
+  const [mediaLoading, setMediaLoading] =
+    useState(item.media_id != null);
 
-  // GIFはアニメーションを維持するため変換せず保存する
-  if (file.type === "image/gif") {
-    const maxGifSize = 20 * 1024 * 1024;
+  const [mediaLoadError, setMediaLoadError] =
+    useState<string | null>(null);
 
-    if (file.size > maxGifSize) {
-      setError("GIF画像は20MB以下のファイルを選択してください。");
+  const [videoPreparing, setVideoPreparing] =
+    useState(false);
+
+  const [videoError, setVideoError] =
+    useState<string | null>(null);
+
+  const [videoThumbnailResult, setVideoThumbnailResult] =
+    useState<VideoThumbnailResult | null>(null);
+
+  const [videoSelectedIndex, setVideoSelectedIndex] =
+    useState<number | null>(null);
+
+  const videoPrepareRef =
+    useRef<AbortController | null>(null);
+
+  const activeVideo =
+    videoChange === undefined
+      ? existingVideo
+      : videoChange;
+
+  const canChooseVideo =
+    !mediaLoading &&
+    (item.media_id == null || existingVideo !== null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (item.media_id == null) {
+      setMediaLoading(false);
       return;
     }
 
-    const reader = new FileReader();
+    async function loadMedia() {
+      try {
+        const record = await getClientMedia(item.media_id!);
 
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
-        setError("GIF画像の読み込みに失敗しました。");
-        return;
+        if (cancelled) return;
+
+        if (!record) {
+          setMediaLoadError(
+            "登録済みメディアが見つかりませんでした。"
+          );
+          return;
+        }
+
+        if (record.mime_type === "video/mp4") {
+          setExistingVideo(
+            new File(
+              [record.blob],
+              record.filename || "video.mp4",
+              { type: "video/mp4" }
+            )
+          );
+        }
+      } catch {
+        if (!cancelled) {
+          setMediaLoadError(
+            "登録済みメディアを読み込めませんでした。"
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setMediaLoading(false);
+        }
+      }
+    }
+
+    void loadMedia();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [item.media_id]);
+
+  useEffect(() => {
+    return () => {
+      videoPrepareRef.current?.abort();
+    };
+  }, []);
+
+  function changeThumbnailUrl(value: string) {
+    setThumbnailUrl(value);
+    setVideoSelectedIndex(null);
+  }
+
+  async function prepareEditVideo(
+    file: File,
+    regenerate = false
+  ) {
+    if (
+      busy ||
+      mediaLoading ||
+      videoPrepareRef.current ||
+      !canChooseVideo
+    ) {
+      return;
+    }
+
+    const controller = new AbortController();
+    videoPrepareRef.current = controller;
+
+    setBusy(true);
+    setVideoPreparing(true);
+    setError(null);
+    setVideoError(null);
+
+    try {
+      // 再生中のプレビューを停止してから動画を処理する
+      if (activeVideo) {
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => resolve());
+          });
+        });
       }
 
-      setThumbnailUrl(reader.result);
-    };
+      if (controller.signal.aborted) return;
 
-    reader.onerror = () => {
-      setError("GIF画像の読み込みに失敗しました。");
-    };
+      const source = regenerate
+        ? file
+        : await copyVideoFile(file);
 
-    reader.readAsDataURL(file);
+      if (controller.signal.aborted) return;
+
+      const result =
+        await createVideoThumbnailCandidates(
+          source,
+          controller.signal,
+          regenerate
+            ? videoThumbnailResult?.positions ?? []
+            : []
+        );
+
+      if (controller.signal.aborted) return;
+
+      if (!regenerate) {
+        setVideoChange(source);
+        setDisplayMode("video");
+      }
+
+      setVideoThumbnailResult(result);
+      setCandidates(result.candidates);
+      setThumbnailUrl(result.candidates[0]);
+      setVideoSelectedIndex(0);
+
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "動画の読み込みに失敗しました。";
+
+        if (regenerate) {
+          setVideoError(message);
+        } else {
+          setError(message);
+        }
+      }
+    } finally {
+      if (videoPrepareRef.current === controller) {
+        videoPrepareRef.current = null;
+
+        if (!controller.signal.aborted) {
+          setBusy(false);
+          setVideoPreparing(false);
+        }
+      }
+    }
+  }
+
+  function removeSelectedVideo() {
+    if (busy || !activeVideo) return;
+
+    if (
+      existingVideo &&
+      !window.confirm(
+        "保存すると登録済みの動画を削除します。カードと静止画は保持されます。"
+      )
+    ) {
+      return;
+    }
+
+    setVideoChange(
+      existingVideo ? null : undefined
+    );
+
+    setDisplayMode((mode) =>
+      mode === "video" ? "image" : mode
+    );
+
+    setVideoError(null);
+    setError(null);
+  }
+
+  function restoreRemovedVideo() {
+    if (busy || !existingVideo) return;
+
+    setVideoChange(undefined);
+    setVideoThumbnailResult(null);
+    setCandidates([]);
+    changeThumbnailUrl(item.thumbnail_url ?? "");
+    setDisplayMode(item.display_mode ?? "image");
+    setVideoError(null);
+    setError(null);
+  }
+
+
+async function uploadThumbnail(
+  e: React.ChangeEvent<HTMLInputElement>
+) {
+  const input = e.currentTarget;
+  const file = input.files?.[0];
+
+  if (
+    !file ||
+    busy ||
+    mediaLoading ||
+    videoPrepareRef.current
+  ) {
     return;
   }
 
+  setBusy(true);
+  setError(null);
+
+  let imageUrl: string | null = null;
+
   try {
-    const imageUrl = URL.createObjectURL(file);
-    const img = new Image();
+    if (!file.type.startsWith("image/")) {
+      throw new Error(
+        "画像ファイルを選択してください。"
+      );
+    }
 
-    img.onload = () => {
-      const maxSize = 1200;
-
-      let width = img.width;
-      let height = img.height;
-
-      if (width > maxSize || height > maxSize) {
-        const scale = Math.min(
-          maxSize / width,
-          maxSize / height
+    // GIFは従来どおり変換せず保存する
+    if (file.type === "image/gif") {
+      if (file.size > 20 * 1024 * 1024) {
+        throw new Error(
+          "GIF画像は20MB以下のファイルを選択してください。"
         );
-
-        width = Math.round(width * scale);
-        height = Math.round(height * scale);
       }
 
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
+      const dataUrl = await new Promise<string>(
+        (resolve, reject) => {
+          const reader = new FileReader();
 
-      const ctx = canvas.getContext("2d");
+          reader.onload = () => {
+            if (typeof reader.result === "string") {
+              resolve(reader.result);
+            } else {
+              reject(new Error(
+                "GIF画像の読み込みに失敗しました。"
+              ));
+            }
+          };
 
-      if (!ctx) {
-        URL.revokeObjectURL(imageUrl);
-        setError("画像の処理に失敗しました。");
-        return;
-      }
+          reader.onerror = () => {
+            reject(new Error(
+              "GIF画像の読み込みに失敗しました。"
+            ));
+          };
 
-      ctx.drawImage(img, 0, 0, width, height);
-
-      const dataUrl = canvas.toDataURL(
-        "image/jpeg",
-        0.82
+          reader.readAsDataURL(file);
+        }
       );
 
-      setThumbnailUrl(dataUrl);
-      URL.revokeObjectURL(imageUrl);
-    };
+      changeThumbnailUrl(dataUrl);
+      return;
+    }
 
-    img.onerror = () => {
-      URL.revokeObjectURL(imageUrl);
-      setError("画像を読み込めませんでした。");
-    };
+    imageUrl = URL.createObjectURL(file);
 
-    img.src = imageUrl;
-  } catch {
-    setError("画像の読み込みに失敗しました。");
+    const img = await new Promise<HTMLImageElement>(
+      (resolve, reject) => {
+        const image = new Image();
+
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(
+          new Error("画像を読み込めませんでした。")
+        );
+
+        image.src = imageUrl!;
+      }
+    );
+
+    const scale = Math.min(
+      1,
+      1200 / img.width,
+      1200 / img.height
+    );
+
+    const canvas = document.createElement("canvas");
+
+    canvas.width = Math.max(
+      1,
+      Math.round(img.width * scale)
+    );
+
+    canvas.height = Math.max(
+      1,
+      Math.round(img.height * scale)
+    );
+
+    const ctx = canvas.getContext("2d");
+
+    if (!ctx) {
+      throw new Error("画像の処理に失敗しました。");
+    }
+
+    ctx.drawImage(
+      img,
+      0,
+      0,
+      canvas.width,
+      canvas.height
+    );
+
+    changeThumbnailUrl(
+      canvas.toDataURL("image/jpeg", 0.82)
+    );
+
+  } catch (error) {
+    setError(
+      error instanceof Error
+        ? error.message
+        : "画像の読み込みに失敗しました。"
+    );
+  } finally {
+    if (imageUrl) {
+      URL.revokeObjectURL(imageUrl);
+    }
+
+    input.value = "";
+    setBusy(false);
   }
 }
 
@@ -239,6 +500,11 @@ async function removeLink() {
 
 async function save(e: FormEvent) {
   e.preventDefault();
+
+  if (busy || mediaLoading || videoPrepareRef.current) {
+    return;
+  }
+
   setBusy(true);
   setMsg(null);
   setError(null);
@@ -280,6 +546,7 @@ await updateClientLink(item.id, {
   title,
   textContent,
   displayMode,
+  videoFile: videoChange,
   textStyle: useDefaultTextStyle ? null : textStyle,
   thumbnailUrl,
   imageFit,
@@ -317,6 +584,8 @@ router.push(getReturnPath());
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "画像取得に失敗しました。");
       setCandidates(data.images || []);
+      setVideoThumbnailResult(null);
+      setVideoSelectedIndex(null);
       if (data.title && !title) setTitle(data.title);
     } catch (e) {
       setError(e instanceof Error ? e.message : "画像取得に失敗しました。");
@@ -335,7 +604,12 @@ router.push(getReturnPath());
   <div style={{ display: "flex", gap: 8 }}>
     <input
       type="url"
-      required={item.media_id == null}
+      required={
+        item.media_id == null ||
+        existingVideo !== null ||
+        activeVideo !== null ||
+        item.display_mode === "video"
+      }
       value={url}
       onChange={(e) => setUrl(e.target.value)}
       style={{ flex: 1 }}
@@ -534,11 +808,30 @@ router.push(getReturnPath());
       />
       テキスト表示
     </label>
+    {activeVideo && (
+      <label
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+        }}
+      >
+        <input
+          type="radio"
+          name="card-display-mode"
+          checked={displayMode === "video"}
+          onChange={() => setDisplayMode("video")}
+          disabled={busy || mediaLoading}
+          style={{ width: "auto", margin: 0 }}
+        />
+        動画表示
+      </label>
+    )}
   </div>
 
   <div className="small" style={{ marginTop: 8 }}>
-    画像がない場合や読み込めない場合は、
-    テキスト表示が優先されます。
+    動画を読み込めない場合は静止画を表示します。
+    画像もない場合はテキストを表示します。
   </div>
 </fieldset>
 <div
@@ -711,7 +1004,7 @@ router.push(getReturnPath());
   />
 </div>
 
-{thumbnailUrl && (
+{(thumbnailUrl || activeVideo) && (
   <div>
     <div className="small">現在のサムネイル</div>
 
@@ -725,6 +1018,21 @@ router.push(getReturnPath());
         marginTop: 8,
       }}
     >
+      <VideoThumbnailFrame
+        enabled={
+          displayMode === "video" &&
+          activeVideo !== null &&
+          !busy &&
+          !videoPreparing
+        }
+        localFile={activeVideo}
+        frameStyle={{
+          width: "100%",
+          height: "100%",
+        }}
+        imageFit={imageFit}
+      >
+      {thumbnailUrl && (
       <img
         src={getDisplayImageUrl(thumbnailUrl)}
         alt=""
@@ -736,8 +1044,12 @@ router.push(getReturnPath());
           display: "block",
         }}
       />
+      )}
+      </VideoThumbnailFrame>
+
       <button
         type="button"
+        disabled={busy || !thumbnailUrl}
         aria-label="サムネイルをダウンロード"
         title="画像を保存"
 onClick={async () => {
@@ -749,10 +1061,15 @@ onClick={async () => {
   showToast("loading", "画像を保存中…");
 
   try {
-const candidateNumber = Math.max(
-  1,
-  candidates.findIndex((src) => src === thumbnailUrl) + 1
-);
+const candidateNumber =
+  videoSelectedIndex !== null
+    ? videoSelectedIndex + 1
+    : Math.max(
+        1,
+        candidates.findIndex(
+          (src) => src === thumbnailUrl
+        ) + 1
+      );
 
     const result = await downloadThumbnail(
       getDisplayImageUrl(thumbnailUrl),
@@ -819,7 +1136,7 @@ const candidateNumber = Math.max(
 <div className="actions">
   <button
     className="btn primary"
-    disabled={busy}
+    disabled={busy || mediaLoading}
   >
     保存
   </button>
@@ -848,12 +1165,124 @@ const candidateNumber = Math.max(
       type="file"
       accept="image/*"
       onChange={uploadThumbnail}
-      disabled={busy}
+      disabled={busy || mediaLoading}
       style={{ display: "none" }}
     />
   </label>
 
+  {canChooseVideo && (
+    <label className="btn">
+      端末から動画を選択
+      <input
+        type="file"
+        accept="video/mp4,.mp4"
+        disabled={busy || mediaLoading}
+        onChange={async (e) => {
+          const input = e.currentTarget;
+          const file = input.files?.[0];
+
+          if (file) {
+            await prepareEditVideo(file);
+          }
+
+          input.value = "";
+        }}
+        style={{ display: "none" }}
+      />
+    </label>
+  )}
+
 </div>
+
+{mediaLoading && (
+  <div className="small">
+    メディアを確認中…
+  </div>
+)}
+
+{mediaLoadError && (
+  <div className="error">{mediaLoadError}</div>
+)}
+
+{activeVideo && (
+  <div style={{ display: "grid", gap: 12 }}>
+    <div className="small">
+      {activeVideo.name}
+      <div>
+        {(activeVideo.size / 1024 / 1024).toFixed(2)}MB
+        {videoThumbnailResult &&
+          (
+            " ／ " +
+            videoThumbnailResult.duration.toFixed(1) +
+            "秒 ／ " +
+            videoThumbnailResult.width +
+            "×" +
+            videoThumbnailResult.height
+          )}
+      </div>
+    </div>
+
+    {videoChange instanceof File && (
+      <div className="small">
+        新しい動画は保存時に反映されます。
+      </div>
+    )}
+
+    <div>
+      <button
+        type="button"
+        className="btn"
+        disabled={busy || mediaLoading}
+        onClick={() => {
+          void prepareEditVideo(activeVideo, true);
+        }}
+      >
+        {videoPreparing
+          ? "作成中…"
+          : "動画からサムネイル候補作成"}
+      </button>
+
+      {videoError && (
+        <div className="error">{videoError}</div>
+      )}
+    </div>
+
+    <div>
+      <button
+        type="button"
+        className="btn danger"
+        disabled={busy}
+        onClick={removeSelectedVideo}
+      >
+        動画を削除
+      </button>
+    </div>
+  </div>
+)}
+
+{videoChange === null && existingVideo && (
+  <div>
+    <div className="notice">
+      保存時に動画を削除します。
+      カードと静止画は保持されます。
+    </div>
+
+    <button
+      type="button"
+      className="btn"
+      disabled={busy}
+      onClick={restoreRemovedVideo}
+    >
+      動画削除を取り消す
+    </button>
+  </div>
+)}
+
+{videoPreparing && (
+  <div className="small">
+    動画からサムネイルを生成中…
+  </div>
+)}
 
         {error && <div className="error">{error}</div>}
         
@@ -871,6 +1300,50 @@ const candidateNumber = Math.max(
 </label>
         
         
+      {candidates.length > 0 && (
+        <section style={{marginTop:20}}>
+          <h2>画像候補</h2>
+          <p className="small">画像を押すとサムネイルURL欄へセットします。最後に「保存」を押してください。</p>
+          {videoThumbnailResult && (
+            <p className="small">
+              取得位置：
+              {videoThumbnailResult.positions
+                .map((position) => position.toFixed(1) + "秒")
+                .join(" ／ ")}
+            </p>
+          )}
+
+          <div className="image-grid">
+            {candidates.map((src, index) => (
+             <button
+                key={index}
+                className={
+                  (
+                    videoThumbnailResult
+                      ? videoSelectedIndex === index
+                      : thumbnailUrl === src
+                  )
+                    ? "image-choice selected"
+                    : "image-choice"
+                }
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setThumbnailUrl(src);
+                  setVideoSelectedIndex(
+                    videoThumbnailResult ? index : null
+                  );
+                }}
+              >
+                <img src={getDisplayImageUrl(src)} alt="" referrerPolicy="no-referrer" />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+
+
         {msg && <div className="notice">{msg}</div>}
       </form>
 
@@ -885,19 +1358,6 @@ const candidateNumber = Math.max(
   </button>
 </div>
 
-      {candidates.length > 0 && (
-        <section style={{marginTop:20}}>
-          <h2>画像候補</h2>
-          <p className="small">画像を押すとサムネイルURL欄へセットします。最後に「保存」を押してください。</p>
-          <div className="image-grid">
-            {candidates.map((src) => (
-             <button key={src} className={thumbnailUrl === src ? "image-choice selected" : "image-choice"} type="button" onClick={() => setThumbnailUrl(src)}>
-                <img src={getDisplayImageUrl(src)} alt="" referrerPolicy="no-referrer" />
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
     </>
   );
 }

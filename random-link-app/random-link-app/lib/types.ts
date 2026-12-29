@@ -11,7 +11,7 @@ export type LinkRecord = {
   thumbnail_url: string | null;
   image_fit: "cover" | "contain";
   text_content?: string | null;
-  display_mode?: "image" | "text";
+  display_mode?: "image" | "text" | "video";
   text_style?: TextCardStyle | null;
   media_id?: number | null;
   genre: string;
