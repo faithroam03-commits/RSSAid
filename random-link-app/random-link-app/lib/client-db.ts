@@ -1,6 +1,17 @@
 "use client";
 
-import { openDB, type DBSchema } from "idb";
+import {
+  openDB,
+  type DBSchema,
+  type IDBPDatabase,
+} from "idb";
+
+import {
+  readBackupStream,
+  type BackupStreamKind,
+  type BackupStreamProgress,
+  type BackupStreamSummary,
+} from "@/lib/backup-stream";
 import type { TextCardStyle } from "@/lib/types";
 import { validateVideoFile } from "@/lib/video-thumbnail";
 import { clearSkippedThumbnailHistory } from "@/lib/thumbnail-history";
@@ -9,7 +20,40 @@ import {
   validateVideoMetadata,
 } from "@/lib/video-thumbnail";
 
+type PreparedStreamBackupMedia = {
+  oldId: number;
+  blob: Blob;
+  filename: string;
+  mimeType: string;
+  createdAt: string;
+};
+
+type BackupImportStageEntry =
+  | {
+      sessionId: string;
+      kind: "links";
+      index: number;
+      link: ClientBackupData["links"][number];
+    }
+  | {
+      sessionId: string;
+      kind: "genres";
+      index: number;
+      genre: ClientBackupData["genres"][number];
+    }
+  | {
+      sessionId: string;
+      kind: "media";
+      index: number;
+      media: PreparedStreamBackupMedia;
+    };
+
 interface RandomLinkDB extends DBSchema {
+  backupImportStage: {
+    key: [string, BackupStreamKind, number];
+    value: BackupImportStageEntry;
+  };
+
   links: {
     key: number;
     value: {
@@ -71,7 +115,7 @@ indexes: {
 function getClientDb() {
   return openDB<RandomLinkDB>(
   "random-link-db",
-  4,
+  5,
   {
     upgrade(db, oldVersion, _newVersion, transaction) {
         if (oldVersion < 1) {
@@ -134,6 +178,11 @@ if (oldVersion < 3) {
 if (oldVersion < 4) {
   db.createObjectStore("linkIdSequence", {
     keyPath: "key",
+  });
+}
+if (oldVersion < 5) {
+  db.createObjectStore("backupImportStage", {
+    keyPath: ["sessionId", "kind", "index"],
   });
 }
       },
@@ -1736,203 +1785,266 @@ function normalizeBackupTextStyle(
 
   return result;
 }
-export async function importClientBackup(data: ClientBackupData) {
-  if (
-    !data ||
-    (
-      data.version !== 1 &&
-      data.version !== 2 &&
-      data.version !== 3
-    ) ||
-    !Array.isArray(data.links) ||
-    !Array.isArray(data.genres) ||
-    (data.version !== 1 && !Array.isArray(data.media))
-  ) {
-    throw new Error("対応していないバックアップファイルです。");
+
+export type BackupImportProgress =
+  | ({
+      phase: "staging";
+    } & BackupStreamProgress)
+  | {
+      phase: "committing";
+      processedRecords: number;
+      totalRecords: number;
+    }
+  | {
+      phase: "cleanup";
+    };
+
+type BackupImportOptions = {
+  signal?: AbortSignal;
+  onProgress?: (
+    progress: BackupImportProgress
+  ) => void;
+};
+
+function checkBackupImportAbort(
+  signal?: AbortSignal
+) {
+  if (signal?.aborted) {
+    throw new DOMException(
+      "インポートを中止しました。",
+      "AbortError"
+    );
   }
+}
 
-  // IndexedDBトランザクション開始前にメディアを検証・変換する。
-  const preparedMedia: Array<{
-    oldId: number;
-    blob: Blob;
-    filename: string;
-    mimeType: string;
-    createdAt: string;
-  }> = [];
+function backupStageRange(
+  sessionId: string,
+  kind: BackupStreamKind
+) {
+  return IDBKeyRange.bound(
+    [sessionId, kind, 0],
+    [sessionId, kind, Number.MAX_SAFE_INTEGER]
+  );
+}
 
-  const mediaMimeById = new Map<number, string>();
-
-  if (data.version !== 1) {
-    const seenIds = new Set<number>();
-
-    for (const item of data.media ?? []) {
-      if (
-        !item ||
-        !Number.isSafeInteger(item.id) ||
-        seenIds.has(item.id) ||
-        typeof item.data !== "string" ||
-        typeof item.filename !== "string"
-      ) {
-        throw new Error(
-          "バックアップ内のメディアデータが不正です。"
-        );
-      }
-
-      const isImage =
-        /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(
-          item.data
-        );
-
-      const videoPrefix = "data:video/mp4;base64,";
-      const isVideo = item.data.startsWith(videoPrefix);
-
-      if (!isImage && !isVideo) {
-        throw new Error(
-          "対応していないメディア形式です。"
-        );
-      }
-
-      if (isVideo) {
-        if (
-          data.version !== 3 ||
-          item.mime_type !== "video/mp4"
-        ) {
-          throw new Error(
-            "バックアップ内の動画形式が不正です。"
-          );
-        }
-
-        const maxBase64Length =
-          Math.ceil(MAX_BACKUP_VIDEO_SIZE / 3) * 4;
-
-        if (
-          item.data.length - videoPrefix.length >
-          maxBase64Length
-        ) {
-          throw new Error(
-            "20MBを超える動画が含まれています。"
-          );
-        }
-      } else if (item.mime_type === "video/mp4") {
-        throw new Error(
-          "メディアの種類が一致しません。"
-        );
-      }
-
-      const response = await fetch(item.data);
-
-      if (!response.ok) {
-        throw new Error(
-          "メディアの読み込みに失敗しました。"
-        );
-      }
-
-      const blob = await response.blob();
-
-      if (isVideo) {
-        if (blob.type !== "video/mp4") {
-          throw new Error(
-            "バックアップ内の動画形式が不正です。"
-          );
-        }
-
-        try {
-          await validateVideoMetadata(
-            new File(
-              [blob],
-              item.filename,
-              { type: "video/mp4" }
-            )
-          );
-        } catch (error) {
-          throw new Error(
-            item.filename + "：" +
-            (
-              error instanceof Error
-                ? error.message
-                : "動画を検証できませんでした。"
-            )
-          );
-        }
-      }
-
-      seenIds.add(item.id);
-      mediaMimeById.set(item.id, blob.type);
-
-      preparedMedia.push({
-        oldId: item.id,
-        blob,
-        filename: item.filename,
-        mimeType: blob.type,
-        createdAt:
-          typeof item.created_at === "string"
-            ? item.created_at
-            : new Date().toISOString(),
-      });
-    }
-  }
-
-  // カードとメディアの対応関係を登録前に確認する。
-  for (const link of data.links) {
-    if (!link || typeof link !== "object") {
-      throw new Error(
-        "バックアップ内のカードが不正です。"
-      );
-    }
-
-    const mediaMime =
-      data.version !== 1 && link.media_id != null
-        ? mediaMimeById.get(link.media_id)
-        : undefined;
-
-    if (
-      data.version !== 1 &&
-      link.media_id != null &&
-      !mediaMime
-    ) {
-      throw new Error(
-        "カードに対応するメディアがありません。"
-      );
-    }
-
-    if (
-      link.display_mode === "video" &&
-      mediaMime !== "video/mp4"
-    ) {
-      throw new Error(
-        "動画表示カードに対応するMP4がありません。"
-      );
-    }
-
-    if (
-      mediaMime === "video/mp4" &&
-      (
-        typeof link.url !== "string" ||
-        !link.url.trim() ||
-        typeof link.title !== "string"
-      )
-    ) {
-      throw new Error(
-        "動画カードのURLまたはタイトルが不正です。"
-      );
-    }
-  }
-
-  const db = await getClientDb();
-
+async function clearBackupImportSession(
+  db: IDBPDatabase<RandomLinkDB>,
+  sessionId: string
+) {
   const tx = db.transaction(
-    ["links", "genres", "media", "linkIdSequence"],
+    "backupImportStage",
     "readwrite"
   );
 
   void tx.done.catch(() => {});
 
   try {
+    for (const kind of ["links", "genres", "media"] as const) {
+      await tx.store.delete(
+        backupStageRange(sessionId, kind)
+      );
+    }
+
+    await tx.done;
+  } catch (error) {
+    try {
+      tx.abort();
+    } catch {}
+
+    await tx.done.catch(() => {});
+    throw error;
+  }
+}
+
+
+async function prepareStreamBackupMedia(
+  item: NonNullable<ClientBackupData["media"]>[number],
+  version: ClientBackupData["version"],
+  seenIds: Set<number>,
+  mediaMimeById: Map<number, string>,
+  signal?: AbortSignal
+): Promise<PreparedStreamBackupMedia> {
+  checkBackupImportAbort(signal);
+
+  if (
+    !item ||
+    !Number.isSafeInteger(item.id) ||
+    seenIds.has(item.id) ||
+    typeof item.data !== "string" ||
+    typeof item.filename !== "string"
+  ) {
+    throw new Error(
+      "バックアップ内のメディアデータが不正です。"
+    );
+  }
+
+  const isImage =
+    /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(
+      item.data
+    );
+
+  const videoPrefix = "data:video/mp4;base64,";
+  const isVideo = item.data.startsWith(videoPrefix);
+
+  if (!isImage && !isVideo) {
+    throw new Error(
+      "対応していないメディア形式です。"
+    );
+  }
+
+  if (isVideo) {
+    if (
+      version !== 3 ||
+      item.mime_type !== "video/mp4"
+    ) {
+      throw new Error(
+        "バックアップ内の動画形式が不正です。"
+      );
+    }
+
+    const maxBase64Length =
+      Math.ceil(MAX_BACKUP_VIDEO_SIZE / 3) * 4;
+
+    if (
+      item.data.length - videoPrefix.length >
+      maxBase64Length
+    ) {
+      throw new Error(
+        "20MBを超える動画が含まれています。"
+      );
+    }
+  } else if (item.mime_type === "video/mp4") {
+    throw new Error(
+      "メディアの種類が一致しません。"
+    );
+  }
+
+  const response = await fetch(item.data, { signal });
+
+  if (!response.ok) {
+    throw new Error(
+      "メディアの読み込みに失敗しました。"
+    );
+  }
+
+  const blob = await response.blob();
+
+  if (isVideo) {
+    if (blob.type !== "video/mp4") {
+      throw new Error(
+        "バックアップ内の動画形式が不正です。"
+      );
+    }
+
+    try {
+      await validateVideoMetadata(
+        new File(
+          [blob],
+          item.filename,
+          { type: "video/mp4" }
+        )
+      );
+    } catch (error) {
+      throw new Error(
+        item.filename + "：" +
+        (
+          error instanceof Error
+            ? error.message
+            : "動画を検証できませんでした。"
+        )
+      );
+    }
+  }
+
+  checkBackupImportAbort(signal);
+  seenIds.add(item.id);
+  mediaMimeById.set(item.id, blob.type);
+
+  return {
+    oldId: item.id,
+    blob,
+    filename: item.filename,
+    mimeType: blob.type,
+    createdAt:
+      typeof item.created_at === "string"
+        ? item.created_at
+        : new Date().toISOString(),
+  };
+}
+
+
+
+async function commitStagedBackup(
+  db: IDBPDatabase<RandomLinkDB>,
+  sessionId: string,
+  summary: BackupStreamSummary,
+  options: BackupImportOptions
+) {
+  const { signal, onProgress } = options;
+
+  const tx = db.transaction(
+    ["links", "genres", "media", "linkIdSequence", "backupImportStage"],
+    "readwrite"
+  );
+
+  void tx.done.catch(() => {});
+
+  function abortTransaction() {
+    try {
+      tx.abort();
+    } catch {}
+  }
+
+  signal?.addEventListener(
+    "abort",
+    abortTransaction,
+    { once: true }
+  );
+
+  const totalRecords =
+    summary.linkCount +
+    summary.genreCount +
+    (summary.version === 1 ? 0 : summary.mediaCount);
+
+  let processedRecords = 0;
+  let lastReport = 0;
+
+  function advanceProgress() {
+    checkBackupImportAbort(signal);
+
+    processedRecords++;
+
+    if (
+      Date.now() - lastReport >= 100 ||
+      processedRecords === totalRecords
+    ) {
+      lastReport = Date.now();
+
+      onProgress?.({
+        phase: "committing",
+        processedRecords,
+        totalRecords,
+      });
+    }
+  }
+
+  try {
+    checkBackupImportAbort(signal);
+
+    onProgress?.({
+      phase: "committing",
+      processedRecords: 0,
+      totalRecords,
+    });
+
     const linksStore = tx.objectStore("links");
     const genresStore = tx.objectStore("genres");
     const mediaStore = tx.objectStore("media");
     const sequenceStore =
       tx.objectStore("linkIdSequence");
+
+    const stageStore =
+      tx.objectStore("backupImportStage");
 
     const latestLink =
       await linksStore.openKeyCursor(null, "prev");
@@ -1970,9 +2082,22 @@ export async function importClientBackup(data: ClientBackupData) {
     let addedLinks = 0;
     let addedMedia = 0;
 
-    for (const genre of [...data.genres].sort(
+    const stagedGenres = (
+      await stageStore.getAll(
+        backupStageRange(sessionId, "genres")
+      )
+    ).map((entry) => {
+      if (entry.kind !== "genres") {
+        throw new Error("一時保存データが不正です。");
+      }
+
+      return entry.genre;
+    });
+
+    for (const genre of stagedGenres.sort(
       (a, b) => a.sort_order - b.sort_order
     )) {
+      advanceProgress();
       if (
         typeof genre.name !== "string" ||
         !genre.name.trim() ||
@@ -2005,7 +2130,22 @@ export async function importClientBackup(data: ClientBackupData) {
     // 画像の旧IDと新IDの対応表。
     const mediaIdMap = new Map<number, number>();
 
-    for (const item of preparedMedia) {
+    for (
+      let cursor = await stageStore.openCursor(
+        backupStageRange(sessionId, "media")
+      );
+      cursor;
+      cursor = await cursor.continue()
+    ) {
+      advanceProgress();
+
+      const entry = cursor.value;
+
+      if (entry.kind !== "media") {
+        throw new Error("一時保存データが不正です。");
+      }
+
+      const item = entry.media;
       const newId = nextId++;
 
       await mediaStore.add({
@@ -2020,12 +2160,27 @@ export async function importClientBackup(data: ClientBackupData) {
       addedMedia++;
     }
 
-    for (const link of data.links) {
+    for (
+      let cursor = await stageStore.openCursor(
+        backupStageRange(sessionId, "links")
+      );
+      cursor;
+      cursor = await cursor.continue()
+    ) {
+      advanceProgress();
+
+      const entry = cursor.value;
+
+      if (entry.kind !== "links") {
+        throw new Error("一時保存データが不正です。");
+      }
+
+      const link = entry.link;
 if (
   typeof link.url !== "string" ||
   typeof link.title !== "string" ||
   (!link.url.trim() &&
-    !(data.version !== 1 && link.media_id != null))
+    !(summary.version !== 1 && link.media_id != null))
 ) {
   continue;
 }
@@ -2038,7 +2193,7 @@ if (
 
       let mediaId: number | null = null;
 
-      if (data.version !== 1 && link.media_id != null) {
+      if (summary.version !== 1 && link.media_id != null) {
         mediaId = mediaIdMap.get(link.media_id) ?? null;
 
         if (mediaId === null) {
@@ -2107,6 +2262,21 @@ text_style: normalizeBackupTextStyle(link.text_style),
       nextId,
     });
 
+    checkBackupImportAbort(signal);
+
+    if (processedRecords !== totalRecords) {
+      throw new Error(
+        "一時保存されたデータ件数が一致しません。"
+      );
+    }
+
+    // 正式登録と一時データの削除を同時に確定する。
+    for (const kind of ["links", "genres", "media"] as const) {
+      await stageStore.delete(
+        backupStageRange(sessionId, kind)
+      );
+    }
+
     await tx.done;
 
     return {
@@ -2122,9 +2292,293 @@ text_style: normalizeBackupTextStyle(link.text_style),
     await tx.done.catch(() => {});
     throw error;
   } finally {
+    signal?.removeEventListener(
+      "abort",
+      abortTransaction
+    );
+  }
+}
+
+
+
+
+async function runStreamBackupImport(
+  file: Blob,
+  expected: BackupStreamSummary,
+  options: BackupImportOptions,
+  canClearStale: boolean
+) {
+  const { signal, onProgress } = options;
+
+  checkBackupImportAbort(signal);
+
+  const sessionId = Array.from(
+    crypto.getRandomValues(new Uint8Array(16)),
+    (byte) => byte.toString(16).padStart(2, "0")
+  ).join("");
+
+  const db = await getClientDb();
+
+  let committed = false;
+
+  try {
+    checkBackupImportAbort(signal);
+
+    // 排他ロック取得時に限り、
+    // 過去の中断で残った一時データを整理する。
+    if (canClearStale) {
+      await db.clear("backupImportStage");
+    }
+
+    const seenIds = new Set<number>();
+    const mediaMimeById = new Map<number, string>();
+
+    // 大容量のカード本体は保持せず、
+    // メディアとの対応関係だけ記録する。
+    const referenceChecks: Array<{
+      mediaId: number | null;
+      videoDisplay: boolean;
+      validVideoFields: boolean;
+    }> = [];
+
+    const summary = await readBackupStream(file, {
+      signal,
+
+      onProgress(progress) {
+        onProgress?.({
+          phase: "staging",
+          ...progress,
+        });
+      },
+
+      async onRecord(record) {
+        checkBackupImportAbort(signal);
+
+        const { kind, index, value } = record;
+
+        if (kind === "media") {
+          // v1では従来どおりメディアを使用しない。
+          if (expected.version === 1) {
+            return;
+          }
+
+          const item = value as unknown as
+            NonNullable<ClientBackupData["media"]>[number];
+
+          const media = await prepareStreamBackupMedia(
+            item,
+            expected.version,
+            seenIds,
+            mediaMimeById,
+            signal
+          );
+
+          checkBackupImportAbort(signal);
+
+          await db.add("backupImportStage", {
+            sessionId,
+            kind: "media",
+            index,
+            media,
+          });
+
+          return;
+        }
+
+        if (kind === "genres") {
+          const genre = value as unknown as
+            ClientBackupData["genres"][number];
+
+          await db.add("backupImportStage", {
+            sessionId,
+            kind: "genres",
+            index,
+            genre: {
+              id: genre.id,
+              name: genre.name,
+              sort_order: genre.sort_order,
+            },
+          });
+
+          return;
+        }
+
+        const link = value as unknown as
+          ClientBackupData["links"][number];
+
+        const mediaId =
+          expected.version === 1
+            ? null
+            : link.media_id ?? null;
+
+        if (
+          mediaId !== null &&
+          !Number.isSafeInteger(mediaId)
+        ) {
+          throw new Error(
+            "カードのメディアIDが不正です。"
+          );
+        }
+
+        if (
+          mediaId !== null ||
+          link.display_mode === "video"
+        ) {
+          referenceChecks.push({
+            mediaId,
+            videoDisplay:
+              link.display_mode === "video",
+            validVideoFields:
+              typeof link.url === "string" &&
+              Boolean(link.url.trim()) &&
+              typeof link.title === "string",
+          });
+        }
+
+        await db.add("backupImportStage", {
+          sessionId,
+          kind: "links",
+          index,
+          link,
+        });
+      },
+    });
+
+    checkBackupImportAbort(signal);
+
+    // 選択時の読み込み結果と再読み込み結果を照合する。
+    if (
+      summary.version !== expected.version ||
+      summary.linkCount !== expected.linkCount ||
+      summary.genreCount !== expected.genreCount ||
+      summary.mediaCount !== expected.mediaCount
+    ) {
+      throw new Error(
+        "バックアップの読み込み結果が一致しません。"
+      );
+    }
+
+    // 全メディアの読み込み後に参照関係を確認する。
+    for (const check of referenceChecks) {
+      checkBackupImportAbort(signal);
+
+      const mimeType =
+        check.mediaId === null
+          ? undefined
+          : mediaMimeById.get(check.mediaId);
+
+      if (
+        check.mediaId !== null &&
+        !mimeType
+      ) {
+        throw new Error(
+          "カードに対応するメディアがありません。"
+        );
+      }
+
+      if (
+        check.videoDisplay &&
+        mimeType !== "video/mp4"
+      ) {
+        throw new Error(
+          "動画表示カードに対応するMP4がありません。"
+        );
+      }
+
+      if (
+        mimeType === "video/mp4" &&
+        !check.validVideoFields
+      ) {
+        throw new Error(
+          "動画カードのURLまたはタイトルが不正です。"
+        );
+      }
+    }
+
+    checkBackupImportAbort(signal);
+
+    const result = await commitStagedBackup(
+      db,
+      sessionId,
+      summary,
+      options
+    );
+
+    committed = true;
+
+    return {
+      ...result,
+      textCardSettings:
+        normalizeBackupTextStyle(
+          summary.textCardSettings
+        ),
+    };
+  } finally {
+    if (!committed) {
+      try {
+        onProgress?.({ phase: "cleanup" });
+      } catch {}
+
+      try {
+        await clearBackupImportSession(
+          db,
+          sessionId
+        );
+      } catch (error) {
+        console.warn(
+          "一時保存データの削除に失敗しました。",
+          error
+        );
+      }
+    }
+
     db.close();
   }
 }
+
+export async function importClientBackupStream(
+  file: Blob,
+  expected: BackupStreamSummary,
+  options: BackupImportOptions = {}
+) {
+  checkBackupImportAbort(options.signal);
+
+  const locks =
+    typeof navigator !== "undefined"
+      ? navigator.locks
+      : undefined;
+
+  if (locks) {
+    return locks.request(
+      "random-link-backup-import",
+      { ifAvailable: true },
+      async (lock) => {
+        if (!lock) {
+          throw new Error(
+            "別の画面でインポートを実行しています。"
+          );
+        }
+
+        return runStreamBackupImport(
+          file,
+          expected,
+          options,
+          true
+        );
+      }
+    );
+  }
+
+  // Web Locks非対応環境では自分の一時データのみ
+  // 管理し、他の実行中データには触れない。
+  return runStreamBackupImport(
+    file,
+    expected,
+    options,
+    false
+  );
+}
+
 
 export type ClientMediaInput = {
   blob: Blob;
