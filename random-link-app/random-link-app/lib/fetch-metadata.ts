@@ -1,4 +1,8 @@
-import * as cheerio from "cheerio";
+import {
+  parseMetadataHtml,
+  htmlAttr,
+  htmlText,
+} from "./metadata-html";
 import dns from "node:dns/promises";
 import net from "node:net";
 
@@ -553,18 +557,18 @@ async function fetchFrameImageCandidates(
     // frame内では画像URLの抽出だけが目的なので、
     // HTMLタグを認識できればよい。
     const html = new TextDecoder("latin1").decode(bytes);
-    const $ = cheerio.load(html);
+    const page = parseMetadataHtml(html);
 
     const candidates = new Set<string>();
 
-    $("img").each((_, el) => {
-      if (candidates.size >= 30) return;
+    for (const el of page.elements("img")) {
+      if (candidates.size >= 30) break;
 
       const values = [
-        $(el).attr("src"),
-        $(el).attr("data-src"),
-        $(el).attr("data-lazy-src"),
-        $(el).attr("data-original"),
+        htmlAttr(el, "src"),
+        htmlAttr(el, "data-src"),
+        htmlAttr(el, "data-lazy-src"),
+        htmlAttr(el, "data-original"),
       ];
 
       for (const value of values) {
@@ -579,7 +583,7 @@ async function fetchFrameImageCandidates(
           candidates.add(abs);
         }
       }
-    });
+    }
 
     return [...candidates];
   } catch {
@@ -704,22 +708,7 @@ async function fetchXPostTitle(
 
     if (typeof json?.html !== "string") return null;
 
-    const $ = cheerio.load(json.html);
-    const post = $("blockquote.twitter-tweet p").first();
-
-    post.find("a").each((_, el) => {
-      const linkText = $(el).text().trim();
-
-      if (/^(?:https?:\/\/)?pic\.(?:twitter|x)\.com\//i.test(linkText)) {
-        $(el).remove();
-      }
-    });
-
-    post.find("br").replaceWith(" ");
-
-    const title = post.text().replace(/\s+/g, " ").trim();
-
-    return title ? title.slice(0, 300) : null;
+    return parseMetadataHtml(json.html).tweetTitle();
   } catch {
     return null;
   } finally {
@@ -1434,127 +1423,158 @@ if (
       html = new TextDecoder("utf-8").decode(bytes);
     }
 
-    const $ = cheerio.load(html);
+    const page = parseMetadataHtml(html);
 
     const title =
-      $('meta[property="og:title"]').attr("content")?.trim() ||
-      $('meta[name="twitter:title"]').attr("content")?.trim() ||
-      $("title").first().text().trim() ||
+      htmlAttr(
+        page.first("meta", "property", "og:title"),
+        "content",
+      )?.trim() ||
+      htmlAttr(
+        page.first("meta", "name", "twitter:title"),
+        "content",
+      )?.trim() ||
+      htmlText(page.first("title")).trim() ||
       initialUrl.hostname;
 
     const image =
-      absoluteUrl($('meta[property="og:image"]').attr("content")?.trim(), initialUrl) ||
-      absoluteUrl($('meta[name="twitter:image"]').attr("content")?.trim(), initialUrl) ||
-      absoluteUrl($('link[rel="image_src"]').attr("href")?.trim(), initialUrl);
+      absoluteUrl(
+        htmlAttr(
+          page.first("meta", "property", "og:image"),
+          "content",
+        )?.trim(),
+        initialUrl,
+      ) ||
+      absoluteUrl(
+        htmlAttr(
+          page.first("meta", "name", "twitter:image"),
+          "content",
+        )?.trim(),
+        initialUrl,
+      ) ||
+      absoluteUrl(
+        htmlAttr(
+          page.first("link", "rel", "image_src", true),
+          "href",
+        )?.trim(),
+        initialUrl,
+      );
 
     const candidates = new Set<string>();
+
     if (image) candidates.add(image);
 
-$("img").each((_, el) => {
-  if (candidates.size >= 30) return;
-
-  const values = [
-    $(el).attr("src"),
-    $(el).attr("data-src"),
-    $(el).attr("data-lazy-src"),
-    $(el).attr("data-original"),
-  ];
-
-  for (const value of values) {
-    if (candidates.size >= 30) break;
-
-    const abs = absoluteUrl(value?.trim(), initialUrl);
-    if (abs) {
-      candidates.add(abs);
-    }
-  }
-
-  const srcsets = [
-    $(el).attr("srcset"),
-    $(el).attr("data-srcset"),
-  ];
-
-  for (const srcset of srcsets) {
-    if (!srcset) continue;
-
-    for (const part of srcset.split(",")) {
+    for (const el of page.elements("img")) {
       if (candidates.size >= 30) break;
 
-      const value = part.trim().split(/\s+/)[0];
-      const abs = absoluteUrl(value, initialUrl);
+      const values = [
+        htmlAttr(el, "src"),
+        htmlAttr(el, "data-src"),
+        htmlAttr(el, "data-lazy-src"),
+        htmlAttr(el, "data-original"),
+      ];
 
-      if (abs) {
-        candidates.add(abs);
+      for (const value of values) {
+        if (candidates.size >= 30) break;
+
+        const abs = absoluteUrl(
+          value?.trim(),
+          initialUrl,
+        );
+
+        if (abs) {
+          candidates.add(abs);
+        }
+      }
+
+      const srcsets = [
+        htmlAttr(el, "srcset"),
+        htmlAttr(el, "data-srcset"),
+      ];
+
+      for (const srcset of srcsets) {
+        if (!srcset) continue;
+
+        for (const part of srcset.split(",")) {
+          if (candidates.size >= 30) break;
+
+          const value = part.trim().split(/\s+/)[0];
+
+          const abs = absoluteUrl(value, initialUrl);
+
+          if (abs) {
+            candidates.add(abs);
+          }
+        }
       }
     }
-  }
-});
 
-    $("source").each((_, el) => {
-  if (candidates.size >= 30) return;
-
-  const srcsets = [
-    $(el).attr("srcset"),
-    $(el).attr("data-srcset"),
-  ];
-
-  for (const srcset of srcsets) {
-    if (!srcset) continue;
-
-    for (const part of srcset.split(",")) {
+    for (const el of page.elements("source")) {
       if (candidates.size >= 30) break;
 
-      const value = part.trim().split(/\s+/)[0];
-      const abs = absoluteUrl(value, initialUrl);
+      const srcsets = [
+        htmlAttr(el, "srcset"),
+        htmlAttr(el, "data-srcset"),
+      ];
 
-      if (abs) {
-        candidates.add(abs);
+      for (const srcset of srcsets) {
+        if (!srcset) continue;
+
+        for (const part of srcset.split(",")) {
+          if (candidates.size >= 30) break;
+
+          const value = part.trim().split(/\s+/)[0];
+
+          const abs = absoluteUrl(value, initialUrl);
+
+          if (abs) {
+            candidates.add(abs);
+          }
+        }
       }
     }
-  }
-});
 
-$("[style]").each((_, el) => {
-  if (candidates.size >= 30) return;
+    for (const el of page.elements(undefined, "style")) {
+      if (candidates.size >= 30) break;
 
-  const style = $(el).attr("style");
-  if (!style) return;
+      const style = htmlAttr(el, "style");
 
-  const matches =
-    style.matchAll(
-      /background(?:-image)?\s*:\s*url\((['"]?)(.*?)\1\)/gi
-    );
+      if (!style) continue;
 
-  for (const match of matches) {
-    if (candidates.size >= 30) break;
+      const matches = style.matchAll(
+        /background(?:-image)?\s*:\s*url\((['"]?)(.*?)\1\)/gi
+      );
 
-    const abs = absoluteUrl(
-      match[2]?.trim(),
-      initialUrl
-    );
+      for (const match of matches) {
+        if (candidates.size >= 30) break;
 
-    if (abs) {
-      candidates.add(abs);
+        const abs = absoluteUrl(
+          match[2]?.trim(),
+          initialUrl,
+        );
+
+        if (abs) {
+          candidates.add(abs);
+        }
+      }
     }
-  }
-});
 
-        // 古いframesetサイトに対応。
-    // 無制限には巡回せず、トップページ直下のframeを最大3件だけ確認する。
+    // 古いframesetサイトに対応。
+    // トップページ直下のframeを最大3件だけ確認する。
     const frameUrls: string[] = [];
 
-    $("frame[src]").each((_, el) => {
-      if (frameUrls.length >= 3) return;
+    for (const el of page.elements("frame", "src")) {
+      if (frameUrls.length >= 3) break;
 
       const frameUrl = absoluteUrl(
-        $(el).attr("src")?.trim(),
+        htmlAttr(el, "src")?.trim(),
         initialUrl,
       );
 
       if (frameUrl) {
         frameUrls.push(frameUrl);
       }
-    });
+    }
 
     for (const frameUrl of frameUrls) {
       if (candidates.size >= 30) break;
