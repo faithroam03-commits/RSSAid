@@ -15,8 +15,13 @@ import VideoThumbnailFrame from "@/components/VideoThumbnailFrame";
 import {
   copyVideoFile,
   createVideoThumbnailCandidates,
+  MAX_VIDEO_SIZE,
+  MAX_VIDEO_DURATION,
   type VideoThumbnailResult,
 } from "@/lib/video-thumbnail";
+
+import VideoTrimDialog from "@/components/VideoTrimDialog";
+import { readVideoTrimMetadata } from "@/lib/video-trim";
 import { downloadThumbnail } from "@/lib/download-thumbnail";
 import { useDownloadToast } from "@/components/DownloadToastProvider";
 
@@ -71,6 +76,9 @@ const [showInGenre, setShowInGenre] = useState(
   const downloadRunningRef = useRef(false);
 
   const [existingVideo, setExistingVideo] =
+    useState<File | null>(null);
+
+  const [editTrimSource, setEditTrimSource] =
     useState<File | null>(null);
 
   const [videoChange, setVideoChange] =
@@ -169,7 +177,8 @@ const [showInGenre, setShowInGenre] = useState(
 
   async function prepareEditVideo(
     file: File,
-    regenerate = false
+    regenerate = false,
+    trimmedFrom?: File
   ) {
     if (
       busy ||
@@ -200,6 +209,28 @@ const [showInGenre, setShowInGenre] = useState(
 
       if (controller.signal.aborted) return;
 
+      if (!regenerate && !trimmedFrom) {
+        const info = await readVideoTrimMetadata(
+          file,
+          controller.signal
+        );
+
+        if (
+          controller.signal.aborted ||
+          videoPrepareRef.current !== controller
+        ) {
+          return;
+        }
+
+        if (
+          file.size > MAX_VIDEO_SIZE ||
+          info.duration > MAX_VIDEO_DURATION
+        ) {
+          setEditTrimSource(file);
+          return;
+        }
+      }
+
       const source = regenerate
         ? file
         : await copyVideoFile(file);
@@ -219,7 +250,11 @@ const [showInGenre, setShowInGenre] = useState(
 
       if (!regenerate) {
         setVideoChange(source);
-        setDisplayMode("video");
+
+        // 現在の動画を切り直したときは、選択中の表示モードを維持する。
+        if (trimmedFrom !== activeVideo) {
+          setDisplayMode("video");
+        }
       }
 
       setVideoThumbnailResult(result);
@@ -501,7 +536,7 @@ async function removeLink() {
 async function save(e: FormEvent) {
   e.preventDefault();
 
-  if (busy || mediaLoading || videoPrepareRef.current) {
+  if (busy || mediaLoading || videoPrepareRef.current || editTrimSource) {
     return;
   }
 
@@ -1023,7 +1058,8 @@ router.push(getReturnPath());
           displayMode === "video" &&
           activeVideo !== null &&
           !busy &&
-          !videoPreparing
+          !videoPreparing &&
+          !editTrimSource
         }
         localFile={activeVideo}
         frameStyle={{
@@ -1194,6 +1230,18 @@ const candidateNumber =
 
 </div>
 
+{editTrimSource && (
+  <VideoTrimDialog
+    source={editTrimSource}
+    onCancel={() => setEditTrimSource(null)}
+    onApply={(result) => {
+      const original = editTrimSource;
+      setEditTrimSource(null);
+      void prepareEditVideo(result.file, false, original);
+    }}
+  />
+)}
+
 {mediaLoading && (
   <div className="small">
     メディアを確認中…
@@ -1229,6 +1277,19 @@ const candidateNumber =
     )}
 
     <div>
+      <button
+        type="button"
+        className="btn"
+        disabled={busy || mediaLoading}
+        style={{ marginRight: 8, marginBottom: 8 }}
+        onClick={() => {
+          setVideoError(null);
+          setEditTrimSource(activeVideo);
+        }}
+      >
+        動画をトリミング
+      </button>
+
       <button
         type="button"
         className="btn"

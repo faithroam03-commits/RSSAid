@@ -13,8 +13,13 @@ import { getDisplayImageUrl } from "@/lib/display-image-url";
 import {
   createVideoThumbnailCandidates,
   copyVideoFile,
+  MAX_VIDEO_SIZE,
+  MAX_VIDEO_DURATION,
   type VideoThumbnailResult,
 } from "@/lib/video-thumbnail";
+
+import VideoTrimDialog from "@/components/VideoTrimDialog";
+import { readVideoTrimMetadata } from "@/lib/video-trim";
 import { downloadThumbnail } from "@/lib/download-thumbnail";
 import { useDownloadToast } from "@/components/DownloadToastProvider";
 import { saveThumbnailHistory } from "@/lib/thumbnail-history";
@@ -75,6 +80,9 @@ const [imageFit, setImageFit] = useState<"cover" | "contain">("contain");
   const [videoProcessing, setVideoProcessing] =
     useState(false);
 
+  const [trimSource, setTrimSource] =
+    useState<File | null>(null);
+
   const [videoError, setVideoError] =
     useState<string | null>(null);
 
@@ -121,6 +129,7 @@ const [imageFit, setImageFit] = useState<"cover" | "contain">("contain");
     restorePrevious = false
   ) {
     cancelVideoTask();
+    setTrimSource(null);
 
     if (restorePrevious && previousImageRef.current) {
       setThumbnailUrl(
@@ -137,7 +146,13 @@ const [imageFit, setImageFit] = useState<"cover" | "contain">("contain");
     setVideoError(null);
   }
 
-  async function prepareVideo(file: File) {
+  async function prepareVideo(
+    file: File,
+    options: {
+      fromTrim?: boolean;
+      preserveDisplayMode?: boolean;
+    } = {}
+  ) {
     if (busy || videoTaskRef.current) return;
 
     const controller = new AbortController();
@@ -158,6 +173,32 @@ const [imageFit, setImageFit] = useState<"cover" | "contain">("contain");
       }
 
       if (controller.signal.aborted) return;
+
+      if (
+        !options.fromTrim &&
+        selectedVideo?.file !== file
+      ) {
+        const info =
+          await readVideoTrimMetadata(
+            file,
+            controller.signal
+          );
+
+        if (
+          controller.signal.aborted ||
+          videoTaskRef.current !== controller
+        ) {
+          return;
+        }
+
+        if (
+          file.size > MAX_VIDEO_SIZE ||
+          info.duration > MAX_VIDEO_DURATION
+        ) {
+          setTrimSource(file);
+          return;
+        }
+      }
 
       const preparedFile =
         selectedVideo?.file === file
@@ -195,7 +236,10 @@ const [imageFit, setImageFit] = useState<"cover" | "contain">("contain");
         };
       }
 
-      if (selectedVideo?.file !== file) {
+      if (
+        selectedVideo?.file !== file &&
+        !options.preserveDisplayMode
+      ) {
         setVideoDisplayMode("video");
       }
 
@@ -466,7 +510,7 @@ setManualMode(true);
 async function submit(e: FormEvent) {
   e.preventDefault();
 
-  if (busy || videoTaskRef.current) {
+  if (busy || videoTaskRef.current || trimSource) {
     return;
   }
 setBusy(true);
@@ -780,7 +824,8 @@ router.push(`/?genre=${encodeURIComponent(finalGenre)}`);
       {selectedVideo &&
       videoDisplayMode === "video" &&
       videoPreviewUrl &&
-      !videoProcessing ? (
+      !videoProcessing &&
+      !trimSource ? (
         <video
           src={videoPreviewUrl}
           autoPlay
@@ -1110,6 +1155,29 @@ if (
   />
 </label>
 
+{trimSource && (
+  <VideoTrimDialog
+    source={trimSource}
+    onCancel={() => {
+      setTrimSource(null);
+    }}
+    onApply={(result) => {
+      const preserveDisplayMode =
+        selectedVideo?.file === trimSource;
+
+      setTrimSource(null);
+
+      void prepareVideo(
+        result.file,
+        {
+          fromTrim: true,
+          preserveDisplayMode,
+        }
+      );
+    }}
+  />
+)}
+
 {videoProcessing && (
   <div style={{ marginTop: 12 }}>
     <p className="small" role="status">
@@ -1186,6 +1254,18 @@ if (
     </div>
 
     <div className="actions">
+      <button
+        type="button"
+        className="btn"
+        disabled={busy || videoProcessing}
+        onClick={() => {
+          setVideoError(null);
+          setTrimSource(selectedVideo.file);
+        }}
+      >
+        動画をトリミング
+      </button>
+
       <button
         type="button"
         className="btn danger"

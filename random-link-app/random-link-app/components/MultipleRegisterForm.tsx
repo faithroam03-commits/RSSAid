@@ -4,10 +4,14 @@
 import { useState, useRef, useEffect } from "react";
 
 import VideoThumbnailFrame from "@/components/VideoThumbnailFrame";
+import VideoTrimDialog from "@/components/VideoTrimDialog";
+import { readVideoTrimMetadata } from "@/lib/video-trim";
 import {
   createVideoThumbnailCandidates,
   copyVideoFile,
   validateVideoFile,
+  MAX_VIDEO_SIZE,
+  MAX_VIDEO_DURATION,
   type VideoThumbnailResult,
 } from "@/lib/video-thumbnail";
 import {
@@ -37,6 +41,12 @@ type BulkVideoSelection =
       showAllCandidates: boolean;
     };
   };
+
+type BulkTrimTarget = {
+  number: number;
+  value: string;
+  source: File;
+};
 
 type UrlItem = {
   number: number;
@@ -364,6 +374,12 @@ const [availableGenres, setAvailableGenres] = useState(genres);
     controller: AbortController;
   } | null>(null);
 
+  const [bulkTrimTarget, setBulkTrimTarget] =
+    useState<BulkTrimTarget | null>(null);
+
+  const bulkTrimTargetRef =
+    useRef<BulkTrimTarget | null>(null);
+
   const selectedVideoBytes = items.reduce(
     (total, item) =>
       total +
@@ -411,13 +427,22 @@ useEffect(() => {
   return () => {
     videoTaskRef.current?.controller.abort();
     videoTaskRef.current = null;
+    bulkTrimTargetRef.current = null;
   };
 }, []);
+
+function setBulkTrimSelection(
+  target: BulkTrimTarget | null
+) {
+  bulkTrimTargetRef.current = target;
+  setBulkTrimTarget(target);
+}
 
 function resetBulkVideoTask() {
   videoTaskRef.current?.controller.abort();
   videoTaskRef.current = null;
   setVideoProcessingNumber(null);
+  setBulkTrimSelection(null);
 }
 
 function setBulkVideoError(
@@ -435,15 +460,39 @@ function setBulkVideoError(
   );
 }
 
+function openBulkVideoTrim(item: UrlItem) {
+  if (
+    isFetching ||
+    isSaving ||
+    isCheckingSafety ||
+    videoTaskRef.current ||
+    bulkTrimTargetRef.current ||
+    !item.valid ||
+    item.safetyStatus === "unsafe" ||
+    item.saveStatus === "saved" ||
+    !item.video
+  ) {
+    return;
+  }
+
+  setBulkTrimSelection({
+    number: item.number,
+    value: item.value,
+    source: item.video.file,
+  });
+}
+
 async function prepareBulkVideo(
   item: UrlItem,
-  file: File
+  file: File,
+  trimmedFrom?: File
 ) {
   if (
     isFetching ||
     isSaving ||
     isCheckingSafety ||
     videoTaskRef.current ||
+    bulkTrimTargetRef.current ||
     !item.valid ||
     item.safetyStatus === "unsafe" ||
     item.saveStatus === "saved"
@@ -462,8 +511,47 @@ async function prepareBulkVideo(
   setBulkVideoError(item);
 
   try {
+    // 他の動画プレビューを停止してから処理する。
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
+
+    if (controller.signal.aborted) return;
+
+    // 新しい動画が登録上限を超える場合は、
+    // コピーする前にトリミング画面を表示する。
+    if (!trimmedFrom && item.video?.file !== file) {
+      const metadata = await readVideoTrimMetadata(
+        file,
+        controller.signal
+      );
+
+      if (
+        controller.signal.aborted ||
+        videoTaskRef.current?.controller !== controller
+      ) {
+        return;
+      }
+
+      if (
+        file.size > MAX_VIDEO_SIZE ||
+        metadata.duration > MAX_VIDEO_DURATION
+      ) {
+        setBulkTrimSelection({
+          number: item.number,
+          value: item.value,
+          source: file,
+        });
+        return;
+      }
+    }
+
     validateVideoFile(file);
 
+    // 差し替え対象の動画を除外し、
+    // 実際に登録する動画の容量で判定する。
     const otherBytes = items.reduce(
       (total, current) =>
         total +
@@ -484,15 +572,6 @@ async function prepareBulkVideo(
         "未登録動画の合計容量は100MBまでです。"
       );
     }
-
-    // 他の動画プレビューを停止してから生成する。
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => resolve());
-      });
-    });
-
-    if (controller.signal.aborted) return;
 
     const preparedFile =
       item.video?.file === file
@@ -536,7 +615,11 @@ async function prepareBulkVideo(
           };
 
         const displayMode =
-          current.video?.file === preparedFile
+          current.video &&
+          (
+            current.video.file === preparedFile ||
+            current.video.file === trimmedFrom
+          )
             ? current.video.displayMode
             : "video";
 
@@ -585,7 +668,8 @@ function changeBulkVideoMode(
   if (
     isSaving ||
     isCheckingSafety ||
-    videoTaskRef.current
+    videoTaskRef.current ||
+    bulkTrimTargetRef.current
   ) {
     return;
   }
@@ -611,7 +695,8 @@ function removeBulkVideo(number: number) {
   if (
     isSaving ||
     isCheckingSafety ||
-    videoTaskRef.current
+    videoTaskRef.current ||
+    bulkTrimTargetRef.current
   ) {
     return;
   }
@@ -641,6 +726,7 @@ function removeBulkVideo(number: number) {
       isSaving ||
       isCheckingSafety ||
       videoTaskRef.current ||
+      bulkTrimTargetRef.current ||
       items.some(
         (item) => item.number === number && item.video
       )
@@ -1010,7 +1096,10 @@ async function prepareAutoDownload(
 }
 
 async function handleRequestSave() {
-  if (videoTaskRef.current) return;
+  if (
+    videoTaskRef.current ||
+    bulkTrimTargetRef.current
+  ) return;
   if (
     !hasLoaded ||
     isFetching ||
@@ -1088,7 +1177,10 @@ async function handleRequestSave() {
 }
 
 async function handleConfirmExclude() {
-  if (videoTaskRef.current) return;
+  if (
+    videoTaskRef.current ||
+    bulkTrimTargetRef.current
+  ) return;
   if (
     !showExcludeConfirm ||
     isFetching ||
@@ -1735,6 +1827,7 @@ setItems((prev) =>
     isCheckingSafety ||
     item.saveStatus === "saved" ||
     videoProcessingNumber !== null ||
+    bulkTrimTarget !== null ||
     Boolean(item.video)
   }
   onChange={(e) => {
@@ -1845,6 +1938,7 @@ setItems((prev) =>
             enabled={
               item.video?.displayMode === "video" &&
               videoProcessingNumber === null &&
+              bulkTrimTarget === null &&
               !isSaving &&
               !isCheckingSafety
             }
@@ -2186,6 +2280,7 @@ if (
           isCheckingSafety ||
           item.saveStatus === "saved" ||
           videoProcessingNumber !== null ||
+          bulkTrimTarget !== null ||
           Boolean(item.video)
         }
         onChange={(e) => {
@@ -2214,6 +2309,7 @@ if (
           isSaving ||
           isCheckingSafety ||
           videoProcessingNumber !== null ||
+          bulkTrimTarget !== null ||
           item.saveStatus === "saved" ||
           !item.valid ||
           item.safetyStatus === "unsafe"
@@ -2302,6 +2398,7 @@ if (
             isSaving ||
             isCheckingSafety ||
             videoProcessingNumber !== null ||
+            bulkTrimTarget !== null ||
             item.saveStatus === "saved"
           }
           onChange={() =>
@@ -2329,6 +2426,7 @@ if (
             isSaving ||
             isCheckingSafety ||
             videoProcessingNumber !== null ||
+            bulkTrimTarget !== null ||
             item.saveStatus === "saved"
           }
           onChange={() =>
@@ -2346,12 +2444,32 @@ if (
 
     <button
       type="button"
+      className="btn"
+      style={{ marginTop: 12, marginRight: 8 }}
+      disabled={
+        isFetching ||
+        isSaving ||
+        isCheckingSafety ||
+        videoProcessingNumber !== null ||
+        bulkTrimTarget !== null ||
+        item.saveStatus === "saved" ||
+        !item.valid ||
+        item.safetyStatus === "unsafe"
+      }
+      onClick={() => openBulkVideoTrim(item)}
+    >
+      動画をトリミング
+    </button>
+
+    <button
+      type="button"
       className="btn danger"
       style={{ marginTop: 12 }}
       disabled={
         isSaving ||
         isCheckingSafety ||
         videoProcessingNumber !== null ||
+        bulkTrimTarget !== null ||
         item.saveStatus === "saved"
       }
       onClick={() => removeBulkVideo(item.number)}
@@ -2446,6 +2564,7 @@ if (
             isSaving ||
             isCheckingSafety ||
             videoProcessingNumber !== null ||
+            bulkTrimTarget !== null ||
             item.saveStatus === "saved"
           }
           onClick={() => {
@@ -2547,7 +2666,13 @@ if (
 <button
   type="button"
   className="btn primary"
-  disabled={isFetching || isSaving || isCheckingSafety}
+  disabled={
+    isFetching ||
+    isSaving ||
+    isCheckingSafety ||
+    videoProcessingNumber !== null ||
+    bulkTrimTarget !== null
+  }
   onClick={() => void handleConfirmExclude()}
 >
   {isCheckingSafety
@@ -2566,7 +2691,8 @@ if (
       isFetching ||
       isSaving ||
       isCheckingSafety ||
-      videoProcessingNumber !== null
+      videoProcessingNumber !== null ||
+      bulkTrimTarget !== null
     }
     onClick={handleRequestSave}
   >
@@ -2600,6 +2726,44 @@ if (
     {saveProgress} / {saveTotal}件
   </p>
 )}
+
+{bulkTrimTarget && (
+  <VideoTrimDialog
+    source={bulkTrimTarget.source}
+    onCancel={() => {
+      if (
+        bulkTrimTargetRef.current === bulkTrimTarget
+      ) {
+        setBulkTrimSelection(null);
+      }
+    }}
+    onApply={(result) => {
+      const target = bulkTrimTarget;
+
+      if (bulkTrimTargetRef.current !== target) {
+        return;
+      }
+
+      const item = items.find(
+        (current) =>
+          current.number === target.number &&
+          current.value === target.value &&
+          current.saveStatus !== "saved"
+      );
+
+      setBulkTrimSelection(null);
+
+      if (item) {
+        void prepareBulkVideo(
+          item,
+          result.file,
+          target.source
+        );
+      }
+    }}
+  />
+)}
+
     </div>
   );
 }
